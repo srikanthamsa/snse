@@ -14,6 +14,10 @@ settings:
     TARGETED_DEVICE_FAMILY: "1"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     CLANG_ENABLE_MODULES: YES
+    # Optimize Swift pixel loops (BoardReader, SquareExtractor, HighlightDetector) in ALL
+    # configurations — Debug (-Onone) was 25-40x slower (~1000ms per frame instead of ~25ms).
+    SWIFT_OPTIMIZATION_LEVEL: -O
+    SWIFT_COMPILATION_MODE: wholemodule
     # Personal team for srikanthamsa@gmail.com. Keeps signing automatic so the project
     # builds on a device without touching Signing & Capabilities. Not a credential —
     # team identifiers are public in every shipped app's entitlements.
@@ -44,6 +48,8 @@ targets:
     dependencies:
       - target: SNSEWidgets
         embed: true
+      - target: SNSEBroadcast
+        embed: true
     settings:
       base:
         CLANG_CXX_LANGUAGE_STANDARD: c++11
@@ -65,7 +71,7 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: SNSE
+        CFBundleDisplayName: Checkmate
         CFBundleShortVersionString: "0.2.0"
         CFBundleVersion: "33"
         UILaunchScreen: {}
@@ -75,6 +81,10 @@ targets:
           - PlayfairDisplay-Italic-Variable.ttf
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+        UIBackgroundModes:
+          - audio
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         NSSupportsLiveActivities: true
         NSSupportsLiveActivitiesFrequentUpdates: true
 
@@ -126,11 +136,50 @@ targets:
     info:
       path: Widgets/Info.plist
       properties:
-        CFBundleDisplayName: SNSE
+        CFBundleDisplayName: Checkmate
         CFBundleShortVersionString: "0.2.0"
         CFBundleVersion: "33"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
+
+  SNSEBroadcast:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Broadcast
+      - path: Shared
+      - path: Sources/SNSECore
+      - path: Vendor/Stockfish
+        type: group
+    settings:
+      base:
+        CLANG_CXX_LANGUAGE_STANDARD: c++11
+        GCC_OPTIMIZATION_LEVEL: 2
+        GCC_ENABLE_CPP_EXCEPTIONS: NO
+        GCC_ENABLE_CPP_RTTI: NO
+        HEADER_SEARCH_PATHS:
+          - $(SRCROOT)/Vendor/Stockfish
+        SWIFT_OBJC_BRIDGING_HEADER: App/SNSE-Bridging-Header.h
+        PRODUCT_BUNDLE_IDENTIFIER: ai.snse.app.broadcast
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Broadcast/Info.plist
+        SKIP_INSTALL: YES
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: XKAAC8TL59
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "33"
+    info:
+      path: Broadcast/Info.plist
+      properties:
+        CFBundleDisplayName: Checkmate Live
+        CFBundleShortVersionString: "0.2.0"
+        CFBundleVersion: "33"
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.broadcast-services-upload
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SampleHandler
+          RPBroadcastProcessMode: RPBroadcastProcessModeSampleBuffer
 
 schemes:
   SNSE:

@@ -1,8 +1,7 @@
 import PhotosUI
 import SwiftUI
 
-/// Everything that is not the answer: calibration, coaching key, the studio, the engine, and
-/// the notes that used to sit on the page as an accordion.
+/// Atmospheric misty slate-blue & warm umber Settings sheet matching Checkmate's design.
 struct SettingsSheet: View {
     let store: CalibrationStore
     @Binding var tracking: Bool
@@ -10,235 +9,329 @@ struct SettingsSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var calibrationItem: PhotosPickerItem?
-    @State private var keyDraft = ""
-    @State private var keySaved = false
-    @State private var calibrationDate: Date?
+    @State private var profiles: [BoardProfile] = []
+    @State private var depth: Double = Double(LocalStockfishBackend.storedDepth)
     @State private var busy = false
     @State private var message: String?
-    @State private var openNote: Int?
 
-    private let hairline = Color(red: 0.10, green: 0.10, blue: 0.11)
-    private let ink = Color(red: 0.957, green: 0.957, blue: 0.949)
-    private let mute = Color(red: 0.467, green: 0.455, blue: 0.467)
-    private let gold = Color(red: 0.831, green: 0.659, blue: 0.353)
+    @AppStorage("checkmate.darkMode") private var isDarkMode = false
 
-    private var notes: [(String, String)] {
-        [
-            ("How is the board read?",
-             "It finds a rectangle of alternating squares, learns the pieces from one "
-                + "calibration frame, then matches every square. Anything ambiguous is refused "
-                + "rather than guessed."),
-            ("Does it need a network?",
-             "No. Stockfish is compiled into this app and runs in-process. The optional "
-                + "coaching key is the only outbound call."),
-            ("Will it read other chess apps?",
-             "The recogniser learns a theme, but the board finder currently expects "
-                + "TakeTakeTake's layout. Another app needs its own calibration."),
-        ]
+    private var slateTop: Color {
+        isDarkMode
+            ? Color(red: 0.027, green: 0.027, blue: 0.039)  // True OLED Obsidian #07070A
+            : Color(red: 1.0, green: 0.714, blue: 0.835)
+    }
+    private var smokeMid: Color {
+        isDarkMode
+            ? Color(red: 0.043, green: 0.043, blue: 0.067)  // Deep Carbon #0B0B11
+            : Color(red: 0.847, green: 0.780, blue: 0.969)
+    }
+    private var umberBottom: Color {
+        isDarkMode
+            ? Color(red: 0.016, green: 0.016, blue: 0.024)  // Pure Pitch Black #040406
+            : Color(red: 0.624, green: 0.847, blue: 1.0)
+    }
+    private var skyBlue: Color {
+        isDarkMode
+            ? Color(red: 1.0, green: 0.714, blue: 0.804)    // Baby Pink #FFB6CD
+            : Color(red: 0.910, green: 0.310, blue: 0.560)
+    }
+    private var accentForeground: Color {
+        isDarkMode
+            ? Color(red: 0.07, green: 0.05, blue: 0.09)
+            : .white
+    }
+    private var softWhite: Color {
+        isDarkMode
+            ? Color.white
+            : Color(red: 0.118, green: 0.106, blue: 0.165)
+    }
+    private var subtleInk: Color {
+        isDarkMode
+            ? Color(red: 0.620, green: 0.620, blue: 0.702)
+            : Color(red: 0.250, green: 0.220, blue: 0.320).opacity(0.80)
+    }
+    private var hairline: Color {
+        isDarkMode ? Color.white.opacity(0.11) : Color.white.opacity(0.65)
+    }
+    private var glassFill: Color {
+        isDarkMode ? Color(red: 0.078, green: 0.078, blue: 0.110) : Color.white.opacity(0.42)
+    }
+    private var mint: Color {
+        isDarkMode
+            ? Color(red: 0.0, green: 0.961, blue: 0.627)
+            : Color(red: 0.08, green: 0.62, blue: 0.48)
+    }
+    private var rose: Color {
+        isDarkMode
+            ? Color(red: 1.0, green: 0.271, blue: 0.388)
+            : Color(red: 0.85, green: 0.18, blue: 0.38)
     }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    row(
-                        title: calibrationDate == nil ? "Not calibrated" : "Calibrated",
-                        detail: calibrationDate.map { SettingsSheet.dateText($0) }
-                            ?? "One start-position screenshot",
-                        live: calibrationDate != nil
-                    ) {
-                        PhotosPicker(selection: $calibrationItem, matching: .images) {
-                            pill("PICK", filled: false)
-                        }
-                        .buttonStyle(.plain)
-                    }
+            ZStack {
+                LivingBlobBackdrop(isDarkMode: isDarkMode)
 
-                    row(
-                        title: keySaved ? "Coaching connected" : "Coaching offline",
-                        detail: keySaved ? "Warmer wording from your key" : "On-device wording only",
-                        live: keySaved
-                    ) {
-                        if keySaved {
-                            Button {
-                                APIKeyStore.clear()
-                                refresh()
-                            } label: { pill("REMOVE", filled: false) }
-                            .buttonStyle(.plain)
-                        } else {
-                            HStack(spacing: 8) {
-                                TextField("sk-…", text: $keyDraft)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(ink)
-                                    .frame(width: 104)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 8)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .fill(.white.opacity(0.05))
-                                    )
-                                Button {
-                                    _ = APIKeyStore.save(keyDraft)
-                                    keyDraft = ""
-                                    refresh()
-                                } label: { pill("SAVE", filled: true) }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-
-                    NavigationLink {
-                        DesignStudioView()
-                    } label: {
-                        linkRow("Design studio", "Island, lock screen, previews")
-                    }
-                    .buttonStyle(.plain)
-
-                    NavigationLink {
-                        EngineProbeView()
-                    } label: {
-                        linkRow("Engine", "Timings and best moves per position")
-                    }
-                    .buttonStyle(.plain)
-
-                    if let message {
-                        Text(message)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(mute)
-                            .padding(.top, 12)
-                    }
-
-                    Text("NOTES")
-                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                        .tracking(1.6)
-                        .foregroundStyle(mute)
-                        .padding(.top, 28)
-
-                    ForEach(Array(notes.enumerated()), id: \.offset) { index, note in
-                        VStack(alignment: .leading, spacing: 0) {
-                            Button {
-                                withAnimation(.snappy(duration: 0.26)) {
-                                    openNote = openNote == index ? nil : index
-                                }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        HStack {
+                            Text("SETTINGS")
+                                .font(.system(size: 26, weight: .black).width(.expanded))
+                                .tracking(-0.6)
+                                .foregroundStyle(softWhite)
+                            Spacer()
+                            LGButton(size: .sm, material: .tinted(skyBlue, foreground: accentForeground), isDarkMode: isDarkMode) {
+                                dismiss()
                             } label: {
-                                HStack {
-                                    Text(note.0)
-                                        .font(.system(size: 15, weight: .medium))
-                                        .foregroundStyle(ink)
-                                    Spacer(minLength: 10)
-                                    Image(systemName: "plus")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(mute)
-                                        .rotationEffect(.degrees(openNote == index ? 45 : 0))
-                                }
-                                .contentShape(Rectangle())
-                                .padding(.vertical, 15)
+                                Text("DONE")
+                                    .font(.system(size: 11.5, weight: .black, design: .monospaced))
+                                    .tracking(0.8)
                             }
-                            .buttonStyle(.plain)
+                        }
 
-                            if openNote == index {
-                                Text(note.1)
-                                    .font(.system(size: 13))
-                                    .lineSpacing(2)
-                                    .foregroundStyle(mute)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .padding(.bottom, 14)
+                        // Appearance card (LGCard + LGSwitch)
+                        LGCard(cornerRadius: 20, isDarkMode: isDarkMode, padding: 16) {
+                            HStack {
+                                Image(systemName: isDarkMode ? "moon.stars.fill" : "sun.max.fill")
+                                    .foregroundStyle(skyBlue)
+                                Text("Dark Mode")
+                                    .font(.system(size: 14.5, weight: .semibold))
+                                    .foregroundStyle(softWhite)
+                                Spacer()
+                                LGSwitch(isOn: $isDarkMode, activeTint: skyBlue, isDarkMode: isDarkMode)
                             }
                         }
-                        .overlay(alignment: .bottom) {
-                            Rectangle().fill(hairline).frame(height: 1)
+
+                        // Engine glass card (LGCard + LGBadge + LGRangeSlider)
+                        LGCard(cornerRadius: 22, isDarkMode: isDarkMode, padding: 18) {
+                            VStack(alignment: .leading, spacing: 14) {
+                                HStack(alignment: .center) {
+                                    Text("Stockfish 11 Depth")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(softWhite)
+                                    Spacer()
+                                    LGBadge(
+                                        text: "d\(Int(depth))",
+                                        tint: skyBlue.opacity(0.22),
+                                        textColor: skyBlue,
+                                        isDarkMode: isDarkMode
+                                    )
+                                }
+
+                                LGRangeSlider(
+                                    value: $depth,
+                                    range: Double(LocalStockfishBackend.minDepth)...Double(LocalStockfishBackend.maxDepth),
+                                    step: 1,
+                                    tint: skyBlue,
+                                    isDarkMode: isDarkMode
+                                ) { newValue in
+                                    LocalStockfishBackend.shared.setDepth(Int(newValue))
+                                    onRefresh()
+                                    message = "Search depth set to d\(Int(newValue))"
+                                }
+
+                                Text(depthHint)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(subtleInk)
+
+                                Divider().background(hairline)
+
+                                NavigationLink {
+                                    EngineProbeView()
+                                } label: {
+                                    rowLink("Benchmark Engine", icon: "gauge.with.dots.needle.67percent", tint: softWhite)
+                                }
+                                .buttonStyle(LGPressedButtonStyle(swell: 1.015))
+
+                                Button {
+                                    Task {
+                                        await AnalysisPipeline.clearEngineCache()
+                                        message = "Position cache cleared"
+                                    }
+                                } label: {
+                                    rowLink("Clear Position Cache", icon: "trash", tint: rose)
+                                }
+                                .buttonStyle(LGPressedButtonStyle(swell: 1.015))
+                            }
                         }
+
+                        // Saved themes glass card
+                        LGCard(cornerRadius: 22, isDarkMode: isDarkMode, padding: 18) {
+                            VStack(spacing: 12) {
+                                HStack {
+                                    Text("Board Themes")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(softWhite)
+                                    Spacer()
+                                }
+
+                                profileRow(
+                                    name: "Lichess",
+                                    detail: "Built-in · works automatically",
+                                    light: [240, 217, 181],
+                                    dark: [181, 136, 99],
+                                    onDelete: nil
+                                )
+
+                                ForEach(profiles) { profile in
+                                    Divider().background(hairline)
+                                    profileRow(
+                                        name: profile.name,
+                                        detail: "\(Int(profile.squareSize)) px/sq · \(SettingsSheet.dateText(profile.createdAt))",
+                                        light: profile.lightRGB,
+                                        dark: profile.darkRGB,
+                                        onDelete: {
+                                            store.deleteProfile(id: profile.id)
+                                            refresh()
+                                            onRefresh()
+                                        }
+                                    )
+                                }
+
+                                PhotosPicker(selection: $calibrationItem, matching: .images) {
+                                    LGButtonLabel(
+                                        size: .lg,
+                                        material: .tinted(skyBlue, foreground: accentForeground),
+                                        isDarkMode: isDarkMode,
+                                        fullWidth: true
+                                    ) {
+                                        HStack(spacing: 8) {
+                                            if busy {
+                                                ProgressView().tint(accentForeground).scaleEffect(0.85)
+                                            } else {
+                                                Image(systemName: "plus")
+                                            }
+                                            Text(busy ? "CALIBRATING…" : "ADD BOARD THEME")
+                                                .font(.system(size: 12.5, weight: .black, design: .monospaced))
+                                                .tracking(0.6)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(LGPressedButtonStyle())
+                                .disabled(busy)
+                                .padding(.top, 4)
+                            }
+                        }
+
+                        if let message {
+                            Text(message)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(mint)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(mint.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(mint.opacity(0.35), lineWidth: 0.8))
+                        }
+
+                        Text("Free Apple personal teams expire every 7 days (enforced by iOS). Use a paid Apple Developer account for 1-year signing, or SideStore / AltStore for Wi-Fi refresh.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(subtleInk)
+                            .lineSpacing(3)
+                            .padding(.horizontal, 4)
                     }
-                }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 40)
-            }
-            .background(Color(red: 0.02, green: 0.02, blue: 0.02).ignoresSafeArea())
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .padding(.horizontal, 20)
+                    .padding(.top, 18)
+                    .padding(.bottom, 34)
                 }
             }
+            .toolbar(.hidden, for: .navigationBar)
             .onAppear(perform: refresh)
             .onChange(of: calibrationItem) { _, item in
                 guard let item else { return }
                 Task { await calibrate(item) }
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(isDarkMode ? .dark : .light)
     }
 
-    // MARK: - Pieces
-
-    private func row<Right: View>(
-        title: String,
-        detail: String,
-        live: Bool,
-        @ViewBuilder trailing: () -> Right
-    ) -> some View {
-        HStack(alignment: .center) {
-            Circle()
-                .fill(live ? gold : hairline)
-                .frame(width: 5, height: 5)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(ink)
-                Text(detail).font(.system(size: 11.5)).foregroundStyle(mute)
-            }
-            Spacer(minLength: 8)
-            trailing()
-        }
-        .padding(.vertical, 15)
-        .overlay(alignment: .bottom) { Rectangle().fill(hairline).frame(height: 1) }
-    }
-
-    private func linkRow(_ title: String, _ detail: String) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(ink)
-                Text(detail).font(.system(size: 11.5)).foregroundStyle(mute)
-            }
+    private func rowLink(_ title: String, icon: String, tint: Color) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 14))
+                .foregroundStyle(tint)
+                .frame(width: 22)
+            Text(title)
+                .font(.system(size: 14.5, weight: .medium))
+                .foregroundStyle(tint)
             Spacer()
             Image(systemName: "chevron.right")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(mute)
+                .font(.system(size: 12))
+                .foregroundStyle(subtleInk)
         }
-        .padding(.vertical, 15)
-        .overlay(alignment: .bottom) { Rectangle().fill(hairline).frame(height: 1) }
+        .padding(.vertical, 4)
     }
 
-    private func pill(_ text: String, filled: Bool) -> some View {
-        Text(text)
-            .font(.system(size: 9, weight: .bold, design: .monospaced))
-            .tracking(1.4)
-            .foregroundStyle(filled ? Color.black : ink)
-            .padding(.horizontal, 13)
-            .padding(.vertical, 8)
-            .background(filled ? Capsule().fill(ink) : nil)
-            .overlay(filled ? nil : Capsule().strokeBorder(hairline, lineWidth: 1))
+    private func profileRow(name: String, detail: String, light: [Int]?, dark: [Int]?, onDelete: (() -> Void)?) -> some View {
+        let lColor: Color = (light?.count == 3)
+            ? Color(red: Double(light![0]) / 255, green: Double(light![1]) / 255, blue: Double(light![2]) / 255)
+            : Color(red: 0.96, green: 0.97, blue: 0.98)
+        let dColor: Color = (dark?.count == 3)
+            ? Color(red: Double(dark![0]) / 255, green: Double(dark![1]) / 255, blue: Double(dark![2]) / 255)
+            : Color(red: 0.62, green: 0.69, blue: 0.75)
+
+        return HStack(spacing: 12) {
+            VStack(spacing: 0) {
+                HStack(spacing: 0) { Rectangle().fill(lColor); Rectangle().fill(dColor) }
+                HStack(spacing: 0) { Rectangle().fill(dColor); Rectangle().fill(lColor) }
+            }
+            .frame(width: 30, height: 30)
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(hairline, lineWidth: 0.8))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                    .font(.system(size: 14.5, weight: .medium))
+                    .foregroundStyle(softWhite)
+                Text(detail)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(subtleInk)
+            }
+            Spacer()
+            if let onDelete {
+                Button(role: .destructive, action: onDelete) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 13))
+                        .foregroundStyle(rose)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(mint)
+            }
+        }
+    }
+
+    private var depthHint: String {
+        let d = Int(depth)
+        if d <= 10 { return "Fast (~30–60 ms) · ideal for bullet" }
+        if d <= 14 { return "Balanced (~100–250 ms) · recommended" }
+        if d <= 16 { return "Strong (~0.4–1.5 s) · rapid" }
+        return "Maximum local depth · classical"
     }
 
     private func refresh() {
-        calibrationDate = store.calibrationDate
-        keySaved = APIKeyStore.isConfigured
+        profiles = store.loadProfiles()
+        depth = Double(LocalStockfishBackend.shared.currentDepth)
     }
 
     private func calibrate(_ item: PhotosPickerItem) async {
         busy = true
-        message = "Reading that frame…"
-        defer { busy = false; calibrationItem = nil }
+        message = "Reading starting position…"
+        defer {
+            busy = false
+            calibrationItem = nil
+        }
         do {
             guard let data = try await item.loadTransferable(type: Data.self) else {
-                message = "That screenshot could not be loaded."
+                message = "Could not load that image."
                 return
             }
             let read = try await AnalysisPipeline.calibrateOffMain(imageData: data)
             refresh()
             onRefresh()
-            message = "Calibrated · worst shape distance \(read.worstShapeDistance)"
+            message = "Saved · shape distance \(read.worstShapeDistance)"
         } catch {
             message = ContentView.recovery(for: error)
         }

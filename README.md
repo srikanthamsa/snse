@@ -1,103 +1,122 @@
 <div align="center">
 
-# SNSE — the best move, above the board
+<img src="App/Assets.xcassets/LiveTopHero.imageset/LiveTopHero.png" width="280" alt="Checkmate hero artwork" style="border-radius: 28px;" />
 
-**Reads a chess board straight off the screen and puts Stockfish's best move in the Dynamic Island.
-No servers, no accounts, no cloud engine — the search runs on the phone.**
+# CHECKMATE
 
-![iOS](https://img.shields.io/badge/iOS%2017%2B-iphone-000000?logo=apple&logoColor=white)
-![Engine](https://img.shields.io/badge/engine-Stockfish%2011%20%C2%B7%20on%20device-success)
-![Surface](https://img.shields.io/badge/surface-Live%20Activity%20%2F%20Dynamic%20Island-8A2BE2)
-![Offline](https://img.shields.io/badge/network-none%20required-blue)
+**Ultra-low-latency, 100% local Stockfish 11 chess companion for iOS**  
+Real-time screen reading · Floating PiP Move Pill · Dynamic Island · Multi-Board Support
 
-[**How it works**](#how-it-works) · [**What works**](#what-works) · [**Limits**](#limits) · [**Credits**](#credits)
-
-<img src="docs/img/app.jpg" alt="snse showing the best move, the position it read, and a plain-English reason" width="360">
+<p>
+  <img alt="Platform" src="https://img.shields.io/badge/platform-iOS%2017%2B%20%7C%20iOS%2026%20Liquid%20Glass-black?style=for-the-badge&logo=apple" />
+  <img alt="Swift" src="https://img.shields.io/badge/Swift-5.0-F05138?style=for-the-badge&logo=swift&logoColor=white" />
+  <img alt="Engine" src="https://img.shields.io/badge/Stockfish-11%20Local-00F5A0?style=for-the-badge&labelColor=0D1117" />
+  <img alt="Latency" src="https://img.shields.io/badge/Live%20Latency-39.5%20ms-FFB6CD?style=for-the-badge&labelColor=0D1117" />
+  <img alt="Tests" src="https://img.shields.io/badge/Tests-98%2F98%20Passing-2EA043?style=for-the-badge&logo=checkmarx&logoColor=white" />
+  <img alt="Zero AI" src="https://img.shields.io/badge/Cloud%20%2F%20AI-Zero%20(100%25%20Offline)-58A6FF?style=for-the-badge&labelColor=0D1117" />
+</p>
 
 </div>
 
-> [!NOTE]
-> snse is a companion for the **TakeTakeTake** chess app on iOS. It is not affiliated with
-> TakeTakeTake, chess.com or lichess. You supply your own board and your own game.
+---
 
-> [!IMPORTANT]
-> **Everything happens on the phone.** The board is read from pixels, the move is searched on-device,
-> and nothing is uploaded. The only optional network call is a language model you explicitly key in, and
-> the app works fully without it.
+## Highlights
 
-## What this is
+- **100% Local Stockfish 11** — No cloud APIs, no API keys, no subscriptions. Runs entirely on-device (`-O2` C++ engine + `-O` wholemodule Swift).
+- **Real-Time Live Broadcast (`SNSEBroadcast`)** — Reads **Lichess**, **Chess.com**, **TakeTakeTake**, and custom themes directly from ReplayKit video frames with **no starting-position calibration required** for Lichess.
+- **Floating PiP Move Pill (`LivePiPController`)** — Draggable Picture-in-Picture pill rendered via IOSurface-backed `AVSampleBufferDisplayLayer`. Shows the best move, coordinates, and live evaluation on top of any chess app — and keeps the app alive legally on a **free Apple Developer account** so both the pill and **Dynamic Island** update live in real time.
+- **Liquid Glass UI (`LiquidGlassKit`)** — Built natively with Apple's iOS 26+ `.glassEffect(.clear.interactive())` (with clean frosted fallbacks for iOS 17–25):
+  - Draggable fluid **GlassTabs** bottom navigation bar with velocity-reactive lens stretching and haptic detents
+  - **GlassButton**, **GlassButtonGroup** (Undo · Redo · Flip), **GlassSwitch**, **GlassRangeSlider**, **GlassCard**, and **GlassBadge**
+  - Dual **Light Pastel** (Bubblegum Pink → Lavender → Sky Blue) & **OLED Dark** (Obsidian + Baby Pink `#FFB6CD` + living pastel blobs) themes
+- **Plain-English Game Review** — Translates Stockfish moves into human commentary with inline **rounded-border square chips** (`e4`, `f3`), animated eval bar, **Microsoft Fluent 3D** move mood badges, piece traversal glide animations, and instant **Check / Checkmate / Stalemate** detection.
+- **Dynamic Island & Lock Screen (`SNSEWidgets`)** — Matches Checkmate's Baby Pink / Mint / Coral palette with bold expanded typography and square coordinate chips.
 
-You screenshot the board. Half a second later the Dynamic Island is showing the move — in large
-notation, with how you stand, and one sentence in plain English explaining *why*, with no chess
-notation in it.
+---
 
-It is not a cloud service wearing an app's clothes. The reader is a small, self-checking vision
-pipeline; the engine is Stockfish compiled into the app; the surface is a Live Activity, so the move
-stays visible while you are looking at the game rather than the app.
+## Real-Device Performance (iPhone 17)
 
-## What works
+Measured directly from `Documents/snse-live.log` during live Lichess gameplay (`884×1920` NV12 frames):
 
-| | Status |
-|---|---|
-| Read a board from a screenshot | Verified on real games, ~30 positions |
-| Learn a new board theme from one frame | Self-verifying: a bad calibration is refused |
-| Move generation, legality, SAN | Anchored against perft (start, Kiwipete, P3) |
-| Stockfish 11, on-device, no network | ~100 ms at depth 12 in the middlegame |
-| Best move in the Live Activity | Move, evaluation, plain-English reason |
-| Plain-English coaching, no notation | On-device, plus optional model-written wording |
-| Handles a board drawn from Black's side | Orientation read from the board's own labels |
-| Silence when the read is uncertain | A refused read beats a confident wrong move |
-| Answer time, shutter to Island | About half a second, mostly the pixel read |
+| Stage | Before (`-Onone`, full render) | After (`-O` wholemodule, Y-plane digest + crop) | Speedup |
+| :--- | ---: | ---: | ---: |
+| Unchanged frame check | Full render + alloc | **`0.012 ms`** (zero-copy Y-plane digest) | **~190×** |
+| Board crop render | `23.9 ms` (`884×1920`) | **`5.6 ms`** (`884×884` cropped) | **4.3×** |
+| `BoardReader.read` | `1,588.5 ms` | **`29.7 ms`** | **53.5×** |
+| Stockfish 11 (`d6`, `120 ms` cap) | `2.4 ms` | **`3.2 ms`** | Instant |
+| **Total end-to-end** | **`1,643.0 ms`** | **`39.5 ms`** | **41.6×** |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A["Chess App\n(Lichess / Chess.com / TakeTakeTake)"] -->|ReplayKit video| B["SNSEBroadcast\n(SampleHandler)"]
+    B -->|Zero-copy Y-plane digest| C["BoardReader\n+ LichessBook"]
+    C --> D["BroadcastStockfish\n(SF11 · d6 · 8 MB)"]
+    D -->|0 ms non-blocking| E["Local Notification\nBanner"]
+    D -->|127.0.0.1:47831\nHTTP/JSON| F["LiveBridgeServer\n(Main App)"]
+    F --> G["Floating PiP Pill\n(AVSampleBufferDisplayLayer)"]
+    F --> H["Dynamic Island\n& Lock Screen"]
+```
+
+---
+
+## Project Structure
+
+| Path | Description |
+| :--- | :--- |
+| `App/` | Main SwiftUI app (`ContentView`, `LiveBoard`, `LiquidGlassKit`, `LivePiPController`, `LiveBridgeServer`, `SettingsSheet`, `AnalysisPipeline`) |
+| `Broadcast/` | ReplayKit Broadcast Upload Extension (`SampleHandler`, `BroadcastStockfish`) |
+| `Widgets/` & `Shared/` | ActivityKit Live Activity & Dynamic Island views (`IslandViews`) |
+| `Sources/SNSECore/` | Pure Swift board locator, palette estimator, template matching (`LichessBook`), chess rules, SAN, and `MoveExplainer` |
+| `Vendor/Stockfish/` | Embedded Stockfish 11 C++ source (compiled with `-O2`) |
+| `Tests/SNSECoreTests/` | 98 unit tests covering reading, turn detection, engine, and plain-English coaching |
+
+---
+
+## Quick Start
+
+### Prerequisites
+- macOS with **Xcode** (iOS 17+ SDK)
+- [`xcodegen`](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
+- Connected iPhone (free personal Apple Developer account works!)
+
+### Build & Run on Device
+
+```bash
+xcodegen generate
+open SNSE.xcodeproj
+```
+
+Select your iPhone target and press **Run** (⌘R).  
+On a free Apple account, trust the developer profile once on iOS:  
+**Settings → General → VPN & Device Management → your Apple ID → Trust**.
+
+> **Tip:** If your workspace lives inside **iCloud Drive**, stage to `/tmp/snse-build` and pass `-derivedDataPath /tmp/snse-dd` to avoid `xcodebuild` stalls from cloud-synced metadata.
+
+### Run Tests
+
+```bash
+swift test
+```
+
+### Using Live Mode (Free Apple Account)
+1. Open **Checkmate → Live**.
+2. Tap **`SHOW FLOATING PILL`** (drag the pill to any corner).
+3. Tap **`START BROADCAST`**, select **Checkmate Live**, and tap **Start Broadcast**.
+4. Switch straight to **Lichess**, **Chess.com**, or **TakeTakeTake** — moves update live on both the floating pill and the Dynamic Island.
+
+---
+
+## Notes on Free Apple Developer Accounts
+- **7-day signing expiry** is enforced by iOS for personal teams. Use a paid Apple Developer account ($99/yr) for 1-year signing, or SideStore / AltStore for Wi-Fi auto-refresh.
+- **No App Groups required:** The Broadcast Extension communicates with Checkmate over localhost (`127.0.0.1:47831`) while active PiP keeps the app running.
+- **Custom board themes:** Lichess works out of the box from any position. For other piece sets, add a starting-position screenshot once in **Settings → Board Themes → Add Board Theme**.
+
+---
 
 <div align="center">
-
-<img src="docs/img/island.jpg" alt="Dynamic Island, compact and expanded, plus the lock-screen card" width="620">
-
+  Built for speed, clarity, and zero cloud dependencies.
 </div>
-
-## How to use it
-
-1. **Calibrate once.** Start a fresh game, screenshot the starting position, pick it in the app.
-   One frame teaches it every piece; the app then reads the position back and checks its own work.
-2. **Play.** Screenshot whenever you want a move. Wire it to **Back Tap** or the **Action Button**
-   through Shortcuts and it becomes a single tap on the back of the phone.
-3. **Look at the Island.** The move, your standing, and the reason. Long-press to expand.
-
-## How it works
-
-Three stages, each of which can say "no":
-
-- **Read.** The board is found as a rectangular region, the two square colours are estimated as a
-  palette, and every square becomes a small descriptor. Pieces are identified against templates
-  learned from your own board, so a theme it has never seen is a calibration, not a code change.
-- **Track.** A single frame cannot know whose turn it is, what castling rights remain, or whether a
-  pawn was just captured en passant. Move history supplies all of it: the observation is matched
-  against the legal moves of the position the app already knows.
-- **Search.** Stockfish runs in-process, so the answer never waits on a network. Its UCI loop is
-  driven over an internal pipe — iOS does not allow spawning helper processes.
-
-Anything ambiguous is surfaced as an explicit refusal rather than a guess, which is the single most
-important property for a tool people will trust during a game.
-
-## Limits
-
-- **One board app, one theme at a time.** The recogniser is general — templates are learned, not
-  hard-coded — but the board *finder* currently expects TakeTakeTake's layout. Other apps need a
-  per-theme calibration and, for now, a known board rectangle.
-- **Screenshots flash.** iOS has no silent screenshot API. The shutter animation belongs to
-  SpringBoard, not to apps.
-- **Free-team builds expire every 7 days.** A personal team's provisioning profile has to be
-  re-signed; a paid developer account removes the expiry.
-- **This is a study aid.** Using it in a rated online game is cheating, and it is built knowing that.
-
-## Credits
-
-- **Stockfish** — GPLv3, classical evaluation, compiled for arm64 and linked into the app.
-- **Chess pieces** — Colin M.L. Burnett's set, CC BY-SA 3.0, the same set lichess and Wikipedia use.
-- **Type** — Instrument Serif and Playfair Display, both SIL Open Font License 1.1.
-
-## Licence
-
-Source is provided as-is for study. Stockfish's GPLv3 applies to the engine and, by linking, to this
-application.
-

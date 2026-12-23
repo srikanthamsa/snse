@@ -8,6 +8,8 @@ struct SNSEApp: App {
         EngineRegistry.registerLocal(LocalStockfishBackend.shared)
         // Pay Stockfish's start-up before the first screenshot, not after it.
         Task.detached(priority: .utility) { LocalStockfishBackend.shared.warmUp() }
+        // Listen on localhost loopback so SNSEBroadcast can push moves straight to Dynamic Island.
+        LiveBridgeServer.shared.start()
 
 #if DEBUG
         // `-snse-island coaching` puts a studio sample on the real Island for design review.

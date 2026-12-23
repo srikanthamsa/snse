@@ -42,14 +42,17 @@ public enum BoardReader {
     public static func read(
         image: PixelImage,
         book: TemplateBook,
-        rect: BoardRect? = nil
+        rect: BoardRect? = nil,
+        trustSuppliedRect: Bool = false
     ) throws -> BoardRead {
         // A supplied rect is a fast path, not an authority. Broadcast frames arrive at half
         // resolution, so a rect learned from a full-resolution screenshot indexes past the
         // end of the pixel buffer -- that crashed the app on the first streamed frame.
         // Accept it only when it still fits this image; otherwise locate the board again.
         let supplied = rect.flatMap { fits($0, in: image) ? $0 : nil }
-        let located = BoardLocator.locate(image) ?? BoardLocator.locateGeneric(image)
+        let located: BoardRect? = (trustSuppliedRect && supplied != nil)
+            ? supplied
+            : (BoardLocator.locateAny(image))
         // A stored rect is a fast path only. The phone keeps the rect from whichever board was
         // last calibrated, and a lichess grid sits 96 px below a TakeTakeTake one in the same
         // screenshot -- an offset small enough that every colour check still passes while every
@@ -158,7 +161,7 @@ public enum BoardReader {
         // end of the pixel buffer -- that crashed the app on the first streamed frame.
         // Accept it only when it still fits this image; otherwise locate the board again.
         var supplied = rect.flatMap { fits($0, in: image) ? $0 : nil }
-        guard let board = supplied ?? BoardLocator.locate(image) ?? BoardLocator.locateGeneric(image) else {
+        guard let board = supplied ?? BoardLocator.locateAny(image) else {
             throw BoardError.boardNotFound
         }
         let palette = BoardPalette.estimate(image: image, rect: board)

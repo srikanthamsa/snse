@@ -126,6 +126,10 @@ public actor EngineCache {
 
     public func cached(_ fen: String) -> EngineMove? { storage[fen] }
 
+    public func clear() {
+        storage.removeAll()
+    }
+
     public func store(_ move: EngineMove, for fen: String) {
         if storage.count >= capacity, let first = storage.keys.first {
             storage.removeValue(forKey: first)
@@ -135,12 +139,14 @@ public actor EngineCache {
 
     public func value(
         for fen: String,
+        cacheKey: String? = nil,
         chain: EngineChain,
         transport: any EngineTransport = URLSessionTransport()
     ) async throws -> EngineMove {
-        if let hit = storage[fen] { return hit }
+        let key = cacheKey ?? fen
+        if let hit = storage[key] { return hit }
         let move = try await chain.bestMove(fen: fen, transport: transport)
-        store(move, for: fen)
+        store(move, for: key)
         return move
     }
 }

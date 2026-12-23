@@ -86,7 +86,7 @@ public struct BoardPalette: Sendable {
         let l = c.luminance
         let chroma = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b))
         if l > 0.88, chroma < 30 { return true }   // white pieces
-        if l < 0.25 { return true }                // black pieces
+        if l < 0.18 { return true }                // black pieces (allows dark walnut/slate squares)
         return false
     }
 

@@ -19,39 +19,45 @@ public enum MoveExplainer {
 
         var sentences: [String] = []
 
-        // --- what happened -------------------------------------------------------
+        // --- what happened (punchy, human coaching voice with scannable squares) ---
+        let toSquare = squareName(move.to)
+        let fromSquare = squareName(move.from)
         if move.isCastle {
             sentences.append(move.isKingsideCastle
-                ? "You tuck your king into the corner and bring a rook towards the middle."
-                : "You castle long: king to safety and a rook onto a central file.")
+                ? "Castle kingside — tuck your king away safely and wake up your rook on f1."
+                : "Castle queenside — shield your king and drop your rook straight onto the d-file.")
         } else if let capturedPiece = capturedPiece(for: move, in: position) {
-            sentences.append("You take \(article(capturedPiece, of: color)) with your "
-                + "\(pieceName(kind)).")
+            sentences.append("Snap up \(article(capturedPiece, of: color)) on \(toSquare) with your \(pieceName(kind)) from \(fromSquare) — clean material grab.")
         } else if let promotion = move.promotion {
-            sentences.append("Your pawn reaches the far end and becomes a \(pieceName(promotion)).")
+            sentences.append("Cash in your pawn on \(toSquare) and promote straight into a \(pieceName(promotion)).")
         } else {
-            sentences.append("Your \(pieceName(kind)) moves \(plainDirection(from: move.from, to: move.to)).")
+            sentences.append("Swing your \(pieceName(kind)) from \(fromSquare) to \(toSquare) — best square on the board right now.")
         }
 
-        // --- what it gains -------------------------------------------------------
+        // --- strategic idea / benefit -------------------------------------------
         let after = position.applying(move)
         if after.isInCheck {
             let replies = MoveGenerator.legalMoves(in: after)
             sentences.append(replies.isEmpty
-                ? "That is checkmate — the game is over."
-                : "It puts his king in check, so he must respond before doing anything else.")
-        }
-
-        if !after.isInCheck, let gain = positionalGain(kind: kind, move: move, after: after) {
+                ? "That's checkmate. Game over."
+                : "Comes with check — forces the king to scramble before anything else.")
+        } else if let gain = positionalGain(kind: kind, move: move, after: after) {
             sentences.append(gain)
         }
 
-        // --- what it means for the result ---------------------------------------
+        // --- what it means for the position -------------------------------------
         if let verdict = verdict(for: evalText), !sentences.contains(where: { $0.contains("checkmate") }) {
             sentences.append(verdict)
         }
 
-        return sentences.prefix(2).joined(separator: " ")
+        return sentences.prefix(3).joined(separator: " ")
+    }
+
+    private static func squareName(_ index: Int) -> String {
+        let file = index % 8
+        let rank = 8 - index / 8
+        let fileChar = String(UnicodeScalar(UInt8(97 + file)))
+        return "\(fileChar)\(rank)"
     }
 
     // MARK: - Island tip

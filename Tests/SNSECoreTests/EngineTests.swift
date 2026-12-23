@@ -96,23 +96,42 @@ final class EngineTests: XCTestCase {
 
     // MARK: - Chain
 
-    func testChainFallsThroughWhenLichessMisses() async throws {
+    func testDefaultChainIsLocalOnly() async {
+        let transport = MockTransport([
+            "lichess.org": .init(data: Data(Self.lichessStart.utf8), code: 200),
+            "stockfish.online": .init(data: Data(Self.stockfishStart.utf8), code: 200),
+        ])
+        let chain = EngineChain.default
+        if EngineRegistry.localBackend == nil {
+            do {
+                _ = try await chain.bestMove(fen: "fen", transport: transport)
+                XCTFail("expected local-only failure when no local engine is registered")
+            } catch {
+                let calls = await transport.callCount()
+                XCTAssertEqual(calls, 0, "default chain must never hit cloud endpoints")
+            }
+        }
+    }
+
+    func testChainFallsThroughWhenFirstMisses() async throws {
         let transport = MockTransport([
             "lichess.org": .init(data: Data("{}".utf8), code: 404),
             "stockfish.online": .init(data: Data(Self.stockfishStart.utf8), code: 200),
         ])
-        let move = try await EngineChain.default.bestMove(fen: "fen", transport: transport)
+        let chain = EngineChain(backends: [LichessCloudBackend(), StockfishOnlineBackend()])
+        let move = try await chain.bestMove(fen: "fen", transport: transport)
         XCTAssertEqual(move.uci, "e2e4")
         XCTAssertTrue(move.provenance.contains("stockfish.online"))
         let hosts = await transport.hosts
         XCTAssertEqual(hosts, ["lichess.org", "stockfish.online"], "backend order matters")
     }
 
-    func testChainPrefersLichessWhenItHasThePosition() async throws {
+    func testChainPrefersFirstWhenItHasThePosition() async throws {
         let transport = MockTransport([
             "lichess.org": .init(data: Data(Self.lichessStart.utf8), code: 200),
         ])
-        let move = try await EngineChain.default.bestMove(fen: "fen", transport: transport)
+        let chain = EngineChain(backends: [LichessCloudBackend(), StockfishOnlineBackend()])
+        let move = try await chain.bestMove(fen: "fen", transport: transport)
         XCTAssertTrue(move.provenance.contains("lichess"))
         let count = await transport.callCount()
         XCTAssertEqual(count, 1, "the fallback must not be called when the first works")
@@ -123,8 +142,9 @@ final class EngineTests: XCTestCase {
             "lichess.org": .init(data: Data("{}".utf8), code: 404),
             "stockfish.online": .init(data: Data("{}".utf8), code: 500),
         ])
+        let chain = EngineChain(backends: [LichessCloudBackend(), StockfishOnlineBackend()])
         do {
-            _ = try await EngineChain.default.bestMove(fen: "fen", transport: transport)
+            _ = try await chain.bestMove(fen: "fen", transport: transport)
             XCTFail("expected failure")
         } catch let error as EngineError {
             guard case let .allBackendsFailed(reasons) = error else {
@@ -143,9 +163,10 @@ final class EngineTests: XCTestCase {
             "lichess.org": .init(data: Data(Self.lichessStart.utf8), code: 200),
         ])
         let cache = EngineCache()
+        let chain = EngineChain(backends: [LichessCloudBackend()])
         let fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
-        _ = try await cache.value(for: fen, chain: .default, transport: transport)
-        _ = try await cache.value(for: fen, chain: .default, transport: transport)
+        _ = try await cache.value(for: fen, chain: chain, transport: transport)
+        _ = try await cache.value(for: fen, chain: chain, transport: transport)
         let count = await transport.callCount()
         XCTAssertEqual(count, 1)
     }

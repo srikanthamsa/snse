@@ -85,10 +85,11 @@ public enum EngineRegistry {
     }
 }
 
-/// Ordered fallbacks. The on-device engine answers in milliseconds and needs no network, so
-/// it goes first when it is available. Lichess's cloud evaluation is instant and keyless but
-/// only covers positions someone has already asked it about (~85% of real games); the public
-/// Stockfish endpoint fills the rest.
+/// Local-only engine chain.
+///
+/// Always runs the registered on-device Stockfish engine with zero network calls or cloud
+/// fallbacks. If no local engine is registered, it fails loudly instead of silently calling
+/// an external service.
 public struct EngineChain: Sendable {
     public let backends: [any EngineBackend]
 
@@ -97,17 +98,19 @@ public struct EngineChain: Sendable {
     }
 
     public static var `default`: EngineChain {
-        var backends: [any EngineBackend] = []
-        if let local = EngineRegistry.localBackend { backends.append(local) }
-        backends.append(LichessCloudBackend())
-        backends.append(StockfishOnlineBackend())
-        return EngineChain(backends: backends)
+        if let local = EngineRegistry.localBackend {
+            return EngineChain(backends: [local])
+        }
+        return EngineChain(backends: [])
     }
 
     public func bestMove(
         fen: String,
         transport: any EngineTransport = URLSessionTransport()
     ) async throws -> EngineMove {
+        guard !backends.isEmpty else {
+            throw EngineError.allBackendsFailed(["local Stockfish engine is not available"])
+        }
         var reasons: [String] = []
         for backend in backends {
             do {

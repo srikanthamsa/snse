@@ -4,22 +4,47 @@ import Foundation
 ///
 /// iOS forbids spawning helpers, so the unmodified UCI loop is booted on a background thread
 /// with its stdin/stdout redirected onto a socketpair (see `CSBridge.cpp`), and this type
-/// speaks UCI over that pair. No network, no licence, no per-position cache miss: a
-/// middlegame position is answered in a couple of hundred milliseconds at depth 14.
+/// speaks UCI over that pair. Zero network calls, zero API keys, zero cloud fallbacks.
 final class LocalStockfishBackend: EngineBackend, @unchecked Sendable {
+    static let depthDefaultsKey = "snse.stockfish.depth"
+    static let minDepth = 8
+    static let maxDepth = 18
+    static let defaultDepth = 14
+
     /// One engine for the whole app. Booting is expensive and the search state is not
     /// per-caller, so a fresh instance per query would pay the boot cost every time.
-    static let shared = LocalStockfishBackend(depth: 12)
+    static let shared = LocalStockfishBackend(depth: storedDepth)
 
-    let name = "stockfish 11 · on device"
+    static var storedDepth: Int {
+        let saved = UserDefaults.standard.integer(forKey: depthDefaultsKey)
+        if saved == 0 { return defaultDepth }
+        return min(maxDepth, max(minDepth, saved))
+    }
 
-    private let depth: Int
+    var currentDepth: Int {
+        lock.lock(); defer { lock.unlock() }
+        return depth
+    }
+
+    func setDepth(_ newDepth: Int) {
+        let clamped = min(Self.maxDepth, max(Self.minDepth, newDepth))
+        lock.lock()
+        depth = clamped
+        lock.unlock()
+        UserDefaults.standard.set(clamped, forKey: Self.depthDefaultsKey)
+    }
+
+    var name: String {
+        "stockfish 11 · d\(currentDepth)"
+    }
+
+    private var depth: Int
     private let queue = DispatchQueue(label: "snse.stockfish", qos: .userInitiated)
     private var started = false
     private let lock = NSLock()
 
-    init(depth: Int = 14) {
-        self.depth = depth
+    init(depth: Int = LocalStockfishBackend.defaultDepth) {
+        self.depth = min(Self.maxDepth, max(Self.minDepth, depth))
     }
 
     // MARK: - EngineBackend
@@ -28,26 +53,19 @@ final class LocalStockfishBackend: EngineBackend, @unchecked Sendable {
         fen: String,
         transport: any EngineTransport = URLSessionTransport()
     ) async throws -> EngineMove {
-        try await withCheckedThrowingContinuation { continuation in
+        let activeDepth = currentDepth
+        return try await withCheckedThrowingContinuation { continuation in
             queue.async {
-                do { continuation.resume(returning: try self.search(fen: fen)) }
-                catch { continuation.resume(throwing: error) }
+                do {
+                    continuation.resume(returning: try self.search(fen: fen, depth: activeDepth))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
             }
         }
     }
 
-    /// Boots the engine off the caller's thread.
-    ///
-    /// Called when the app launches and again when an intent starts, so the UCI handshake
-    /// (its own thread, ~50 ms, plus Stockfish's init) is already paid for by the time a
-    /// screenshot arrives. The shutter-to-answer delay is dominated by things like this that
-    /// happen once, not by the search.
     /// Starts the engine now rather than on the first screenshot.
-    ///
-    /// This used to wrap the boot in `withUnsafeMutablePointer(to: &self.started)`, which is a
-    /// mutable access to the same property the boot path touches -- Swift's exclusivity check
-    /// aborted the process on launch (EXC_CRASH/SIGABRT in LocalStockfishBackend.boot).
-    /// Boot runs on the engine's serial queue instead, so there is one owner and no aliasing.
     func warmUp() {
         queue.async { [weak self] in
             guard let self else { return }
@@ -55,11 +73,7 @@ final class LocalStockfishBackend: EngineBackend, @unchecked Sendable {
         }
     }
 
-    private func tryBoot() -> Bool {
-        do { try boot(); return true } catch { return false }
-    }
-
-    /// True once the engine has answered `uci`. Used by the status pane.
+    /// True once the engine has answered `uci` and is still running.
     var isReady: Bool {
         lock.lock(); defer { lock.unlock() }
         return started && cs_engine_is_running() == 1
@@ -67,15 +81,18 @@ final class LocalStockfishBackend: EngineBackend, @unchecked Sendable {
 
     // MARK: - UCI
 
-    private func search(fen: String) throws -> EngineMove {
+    private func search(fen: String, depth searchDepth: Int) throws -> EngineMove {
         try boot()
 
         try send("position fen \(fen)")
-        try send("go depth \(depth)")
+        try send("go depth \(searchDepth)")
 
         var evalText = "+0.00"
         var principalVariation = ""
-        let deadline = Date().addingTimeInterval(12)
+        var reachedDepth = searchDepth
+        // Give deeper searches slightly more headroom while staying responsive on device.
+        let timeoutSeconds: TimeInterval = searchDepth >= 16 ? 20 : 12
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
 
         while Date() < deadline {
             let line = try readLine(timeout: 240, until: deadline)
@@ -88,15 +105,38 @@ final class LocalStockfishBackend: EngineBackend, @unchecked Sendable {
                     uci: best,
                     principalVariation: principalVariation,
                     evalText: evalText,
-                    provenance: name
+                    provenance: "stockfish 11 · d\(reachedDepth)"
                 )
             }
             if line.hasPrefix("info"), line.contains(" pv ") {
                 if let parsed = Self.parseInfo(line) {
                     evalText = parsed.eval
                     principalVariation = parsed.pv
+                    if let d = parsed.depth { reachedDepth = d }
                 }
             }
+        }
+
+        // Timed out: tell Stockfish to stop so it does not stay stuck searching into the next query.
+        _ = try? send("stop")
+        let drainDeadline = Date().addingTimeInterval(2.0)
+        var lastBest: String?
+        while Date() < drainDeadline {
+            if let line = try? readLine(timeout: 200, until: drainDeadline), line.hasPrefix("bestmove") {
+                let parts = line.split(separator: " ").map(String.init)
+                if let best = parts.dropFirst().first, best != "(none)" {
+                    lastBest = best
+                }
+                break
+            }
+        }
+        if let best = lastBest {
+            return EngineMove(
+                uci: best,
+                principalVariation: principalVariation,
+                evalText: evalText,
+                provenance: "stockfish 11 · d\(reachedDepth)"
+            )
         }
         throw EngineError.transport
     }
@@ -104,7 +144,8 @@ final class LocalStockfishBackend: EngineBackend, @unchecked Sendable {
     private func boot() throws {
         lock.lock()
         defer { lock.unlock() }
-        if started { return }
+        if started && cs_engine_is_running() == 1 { return }
+        started = false
 
         guard cs_engine_start() == 0 else { throw EngineError.transport }
         try send("uci")
@@ -112,9 +153,9 @@ final class LocalStockfishBackend: EngineBackend, @unchecked Sendable {
             let line = try readLine(timeout: 2000, until: Date().addingTimeInterval(20))
             if line == "uciok" { break }
         }
-        // One search thread is plenty at this depth, and it keeps the phone cool.
+        // One search thread keeps the phone cool and avoids contention with UI / Vision.
         try send("setoption name Threads value 1")
-        try send("setoption name Hash value 16")
+        try send("setoption name Hash value 32")
         try send("isready")
         while true {
             let line = try readLine(timeout: 2000, until: Date().addingTimeInterval(20))
@@ -139,12 +180,16 @@ final class LocalStockfishBackend: EngineBackend, @unchecked Sendable {
     }
 
     /// `info depth 14 seldepth 20 score cp 24 nodes ... pv e2e4 e7e5 ...`
-    static func parseInfo(_ line: String) -> (eval: String, pv: String)? {
+    static func parseInfo(_ line: String) -> (eval: String, pv: String, depth: Int?)? {
         let tokens = line.split(separator: " ").map(String.init)
         var evalText: String?
         var pv = ""
+        var depth: Int?
 
         for (index, token) in tokens.enumerated() {
+            if token == "depth", index + 1 < tokens.count, let value = Int(tokens[index + 1]) {
+                depth = value
+            }
             if token == "cp", index + 1 < tokens.count, let value = Int(tokens[index + 1]) {
                 let pawns = Double(value) / 100
                 evalText = String(format: "%+.2f", pawns)
@@ -158,6 +203,6 @@ final class LocalStockfishBackend: EngineBackend, @unchecked Sendable {
             }
         }
         guard let evalText else { return nil }
-        return (evalText, pv)
+        return (evalText, pv, depth)
     }
 }

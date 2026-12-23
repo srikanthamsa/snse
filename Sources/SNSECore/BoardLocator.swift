@@ -147,19 +147,48 @@ public enum BoardLocator {
         return best
     }
 
+    // MARK: - Unified multi-board location
+
+    /// Best chessboard candidate across all detectors:
+    /// TakeTakeTake lavender, generic saturated/bright boards (lichess, chess.com, wood,
+    /// blue, brown, dark themes), and a structural checkerboard transition detector for
+    /// low-contrast or monochrome themes.
+    ///
+    /// Scoring every candidate prevents a small purple avatar or notification badge on
+    /// chess.com / lichess from hijacking detection ahead of the actual board.
+    public static func locateAny(_ image: PixelImage) -> BoardRect? {
+        var candidates: [BoardRect] = []
+        if let lavender = locate(image) { candidates.append(lavender) }
+        if let generic = locateGeneric(image) { candidates.append(generic) }
+        if let grid = locateByGrid(image) { candidates.append(grid) }
+
+        var best: (BoardRect, Double)?
+        for rect in candidates where rect.isPlausible && rect.width >= 160 {
+            let agreement = checkerboardAgreement(image, rect)
+            guard agreement > 0.25 else { continue }
+            let aspect = Double(min(rect.width, rect.height)) / Double(max(rect.width, rect.height))
+            // Prefer large, square, high-checkerboard-contrast rectangles.
+            let area = Double(rect.width) * Double(rect.height)
+            let score = area * (0.4 + agreement) * aspect
+            if best == nil || score > best!.1 {
+                best = (rect, score)
+            }
+        }
+        return best?.0 ?? candidates.first
+    }
+
     // MARK: - Theme-agnostic location
 
     /// A square is "boardish" if it is either coloured or bright.
     ///
-    /// Every chess board is one or the other: lichess is green on cream, TakeTakeTake is
-    /// lavender, chess.com is green on buff. The chrome around a board -- dark backgrounds,
-    /// translucent headers, photographic blur -- is neither, which is what makes this a
-    /// portable filter where "cube of two specific colours" was not.
+    /// Covers lichess (green/brown/blue/ic on cream), TakeTakeTake (lavender/purple),
+    /// chess.com (green/wood/slate/blue on buff/cream), and dark-mode boards.
     @inline(__always)
     public static func isBoardish(_ r: Int, _ g: Int, _ b: Int) -> Bool {
         let l = luma(r, g, b)
-        // A floor well above black chrome: the blurred photographic backgrounds these apps
-        // put behind a board sit near 0.15 and would otherwise read as board everywhere.
+        // A floor well above black chrome: blurred photographic backgrounds behind boards
+        // sit near 0.15-0.30 and would otherwise read as board everywhere. Dark-mode and
+        // low-contrast boards are handled by `locateByGrid`.
         guard l > 0.34 else { return false }
         let maxC = Double(max(r, g, b)) / 255.0
         let minC = Double(min(r, g, b)) / 255.0
@@ -192,7 +221,7 @@ public enum BoardLocator {
         }
 
         var best: (BoardRect, Double)?
-        for threshold in [0.55, 0.45, 0.35, 0.25] {
+        for threshold in [0.65, 0.55, 0.45, 0.35, 0.25] {
             guard let rows = longestFractionRun(rowHits, threshold: threshold) else { continue }
             let bandHeight = rows.upperBound - rows.lowerBound
             guard bandHeight > 120 else { continue }
@@ -218,19 +247,68 @@ public enum BoardLocator {
                 width: cols.upperBound - cols.lowerBound,
                 height: bandHeight
             )
-            guard rect.isPlausible, rect.width >= 200 else { continue }
+            guard rect.width >= 160, rect.height >= 160 else { continue }
             if abs(rect.height - rect.width) > max(4, rect.width / 12) {
                 let centre = rect.y + rect.height / 2
-                rect.y = max(0, centre - rect.width / 2)
-                rect.height = rect.width
+                let side = min(rect.width, min(w, h))
+                rect.y = max(0, min(h - side, centre - side / 2))
+                rect.height = side
+                rect.width = side
             }
             guard rect.isPlausible else { continue }
             let agreement = checkerboardAgreement(image, rect)
-            guard agreement > 0.35 else { continue }
+            guard agreement > 0.30 else { continue }
             let score = Double(rect.width * rect.height) * agreement
             if best == nil || score > best!.1 { best = (rect, score) }
         }
         return best?.0
+    }
+
+    /// Structural fallback for monochrome, gray, or very dark boards.
+    /// Finds vertical bands with strong periodic horizontal luma transitions (7 square borders)
+    /// and validates them with checkerboard parity contrast.
+    public static func locateByGrid(_ image: PixelImage) -> BoardRect? {
+        let w = image.width, h = image.height
+        guard w > 240, h > 240 else { return nil }
+
+        // Compute horizontal gradient energy per row (sampled every 2px for speed).
+        var rowEnergy = [Double](repeating: 0, count: h)
+        var maxEnergy = 0.0
+        for y in stride(from: 0, to: h, by: 2) {
+            var e = 0.0
+            var transitions = 0
+            let rowOffset = y * w * 4
+            var prev = luma(Int(image.rgba[rowOffset]), Int(image.rgba[rowOffset + 1]), Int(image.rgba[rowOffset + 2]))
+            for x in stride(from: 4, to: w, by: 4) {
+                let o = rowOffset + x * 4
+                let cur = luma(Int(image.rgba[o]), Int(image.rgba[o + 1]), Int(image.rgba[o + 2]))
+                let d = abs(cur - prev)
+                if d > 0.08 {
+                    e += d
+                    transitions += 1
+                }
+                prev = cur
+            }
+            // A chessboard row crosses at least 7 square edges; ignore flat chrome.
+            let score = transitions >= 6 ? e : 0
+            rowEnergy[y] = score
+            if y + 1 < h { rowEnergy[y + 1] = score }
+            if score > maxEnergy { maxEnergy = score }
+        }
+        guard maxEnergy > 0.8 else { return nil }
+
+        let threshold = maxEnergy * 0.25
+        guard let rows = longestFractionRun(rowEnergy.map { $0 >= threshold ? 1.0 : 0.0 }, threshold: 0.5)
+        else { return nil }
+        let bandHeight = rows.upperBound - rows.lowerBound
+        guard bandHeight >= 200 else { return nil }
+
+        // Assume full-width or centred square board inside this band.
+        let side = min(w, bandHeight)
+        let x0 = max(0, (w - side) / 2)
+        let rect = BoardRect(x: x0, y: rows.lowerBound, width: side, height: side)
+        guard rect.isPlausible, checkerboardAgreement(image, rect) > 0.35 else { return nil }
+        return rect
     }
 
     /// Longest contiguous run where the fraction values stay at or above a threshold.
