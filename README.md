@@ -52,13 +52,13 @@ Measured directly from `Documents/snse-live.log` during live Lichess gameplay (`
 
 ```mermaid
 flowchart LR
-    A["Chess App\n(Lichess / Chess.com / TakeTakeTake)"] -->|ReplayKit video| B["SNSEBroadcast\n(SampleHandler)"]
-    B -->|Zero-copy Y-plane digest| C["BoardReader\n+ LichessBook"]
-    C --> D["BroadcastStockfish\n(SF11 · d6 · 8 MB)"]
-    D -->|0 ms non-blocking| E["Local Notification\nBanner"]
-    D -->|127.0.0.1:47831\nHTTP/JSON| F["LiveBridgeServer\n(Main App)"]
-    F --> G["Floating PiP Pill\n(AVSampleBufferDisplayLayer)"]
-    F --> H["Dynamic Island\n& Lock Screen"]
+    A["Chess App<br/>(Lichess / Chess.com / TakeTakeTake)"] -->|ReplayKit video| B["SNSEBroadcast<br/>(SampleHandler)"]
+    B -->|Zero-copy Y-plane digest| C["BoardReader<br/>+ LichessBook"]
+    C --> D["BroadcastStockfish<br/>(SF11 · d6 · 8 MB)"]
+    D -->|0 ms non-blocking| E["Local Notification<br/>Banner"]
+    D -->|127.0.0.1:47831<br/>HTTP/JSON| F["LiveBridgeServer<br/>(Main App)"]
+    F --> G["Floating PiP Pill<br/>(AVSampleBufferDisplayLayer)"]
+    F --> H["Dynamic Island<br/>& Lock Screen"]
 ```
 
 ---
