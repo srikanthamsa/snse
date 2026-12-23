@@ -24,6 +24,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private var busy = false
     private var lastSampleAt: CFAbsoluteTime = 0
     private var lastBoardKey: String = ""
+    private var pendingBoardKey: String = ""
+    private var pendingConfirmCount = 0
     private var lastNotifID: String?
     private var frameCount = 0
     private var lastDiagAt: CFAbsoluteTime = 0
@@ -97,6 +99,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
         try? "".write(to: Self.logURL, atomically: true, encoding: .utf8)
         savedSampleFrame = false
         lastBoardKey = ""
+        pendingBoardKey = ""
+        pendingConfirmCount = 0
         lastNotifID = nil
         frameCount = 0
         lastDiagAt = CFAbsoluteTimeGetCurrent()
@@ -388,7 +392,22 @@ final class SampleHandler: RPBroadcastSampleHandler {
         stateLock.unlock()
 
         let boardKey = verified.fen.split(separator: " ").first.map(String.init) ?? verified.fen
-        guard boardKey != lastBoardKey else { return }
+        guard boardKey != lastBoardKey else {
+            pendingBoardKey = ""
+            pendingConfirmCount = 0
+            return
+        }
+        // Require the exact same board state on 2 consecutive reads (~35 ms apart)
+        // so mid-animation piece slides never trigger phantom moves.
+        if boardKey != pendingBoardKey {
+            pendingBoardKey = boardKey
+            pendingConfirmCount = 1
+            return
+        }
+        pendingConfirmCount += 1
+        guard pendingConfirmCount >= 2 else { return }
+        pendingBoardKey = ""
+        pendingConfirmCount = 0
         lastBoardKey = boardKey
 
         _ = tracker.observe(verified.pieces)
@@ -460,7 +479,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
         let totalMs = (CFAbsoluteTimeGetCurrent() - startTime) * 1000.0
         writeLog(
-            "frame \(frameNumber): POST \(title) | render=\(String(format: "%.1f", renderMs))ms read=\(String(format: "%.1f", readMs))ms sf=\(String(format: "%.1f", sfMs))ms total=\(String(format: "%.1f", totalMs))ms"
+            "frame \(frameNumber): POST \(title) | fen=\(position.fen) | render=\(String(format: "%.1f", renderMs))ms read=\(String(format: "%.1f", readMs))ms sf=\(String(format: "%.1f", sfMs))ms total=\(String(format: "%.1f", totalMs))ms"
         )
 
         // Fire-and-forget loopback update for when Checkmate happens to be active (or PiP is running).

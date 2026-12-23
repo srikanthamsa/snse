@@ -1,0 +1,54 @@
+name: Build Checkmate IPA & Run Tests
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Core Unit Tests
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Swift tests
+        run: swift test
+
+  build-ipa:
+    name: Build Unsigned IPA (AltStore / SideStore)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        run: xcodegen generate
+
+      - name: Build unsigned Release app
+        run: |
+          xcodebuild \
+            -project SNSE.xcodeproj \
+            -scheme SNSE \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/dd \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package Checkmate.ipa
+        run: |
+          mkdir -p build/Payload
+          cp -R build/dd/Build/Products/Release-iphoneos/SNSE.app build/Payload/
+          cd build
+          zip -r Checkmate.ipa Payload
+
+      - name: Upload Checkmate.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Checkmate-IPA
+          path: build/Checkmate.ipa
+          retention-days: 14

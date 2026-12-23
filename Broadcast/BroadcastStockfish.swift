@@ -5,7 +5,7 @@ import Foundation
 /// iOS enforces a ~50 MB RAM ceiling on broadcast extensions, so Hash is capped at 8 MB
 /// with 1 thread and depth 10 — fast (~40-90 ms) and well within the limit.
 final class BroadcastStockfish: @unchecked Sendable {
-    static let shared = BroadcastStockfish(depth: 6, maxMoveTimeMs: 120)
+    static let shared = BroadcastStockfish(depth: 12, maxMoveTimeMs: 220)
 
     private let depth: Int
     private let maxMoveTimeMs: Int
@@ -13,7 +13,7 @@ final class BroadcastStockfish: @unchecked Sendable {
     private var started = false
     private let lock = NSLock()
 
-    init(depth: Int = 6, maxMoveTimeMs: Int = 120) {
+    init(depth: Int = 12, maxMoveTimeMs: Int = 220) {
         self.depth = depth
         self.maxMoveTimeMs = maxMoveTimeMs
     }
