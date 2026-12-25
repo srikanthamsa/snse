@@ -31,7 +31,9 @@ final class LivePiPController: NSObject, ObservableObject,
     private var currentUCI = ""
     private var currentEval = ""
 
-    private let frameSize = CGSize(width: 480, height: 150)
+    /// 2× Retina canvas (480×220, compact 2.18:1 ratio) so iOS PiP stays small
+    /// while rendering razor-sharp SF typography and hairline details.
+    private let frameSize = CGSize(width: 480, height: 220)
 
     override private init() {
         super.init()
@@ -70,6 +72,7 @@ final class LivePiPController: NSObject, ObservableObject,
     }
 
     func start() {
+        LiveBridgeServer.shared.ensureRunning()
         configureAudioSession()
         if hostView.superview == nil,
            let window = UIApplication.shared.connectedScenes
@@ -133,6 +136,7 @@ final class LivePiPController: NSObject, ObservableObject,
     // MARK: - AVPictureInPictureControllerDelegate
 
     nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        LiveBridgeServer.shared.ensureRunning()
         Task { @MainActor in
             self.isActive = true
             self.enqueueCurrentFrame()
@@ -239,79 +243,149 @@ final class LivePiPController: NSObject, ObservableObject,
         ctx.translateBy(x: 0, y: size.height)
         ctx.scaleBy(x: 1, y: -1)
 
-        // True OLED Obsidian base
-        UIColor(red: 0.035, green: 0.035, blue: 0.052, alpha: 1.0).setFill()
-        ctx.fill(CGRect(origin: .zero, size: size))
-
-        let accent: UIColor = {
-            if evalText.hasPrefix("#") { return UIColor(red: 0.98, green: 0.74, blue: 0.20, alpha: 1) }
-            if evalText.hasPrefix("-#") { return UIColor(red: 1.0, green: 0.27, blue: 0.39, alpha: 1) }
-            let val = Double(evalText.replacingOccurrences(of: "+", with: "")) ?? 0
-            if val >= 0.8 { return UIColor(red: 0.0, green: 0.96, blue: 0.63, alpha: 1) }
-            if val <= -0.8 { return UIColor(red: 1.0, green: 0.27, blue: 0.39, alpha: 1) }
-            return UIColor(red: 1.0, green: 0.71, blue: 0.80, alpha: 1) // Baby Pink
-        }()
-
-        // Soft glowing ambient aura
-        if let grad = CGGradient(
-            colorsSpace: cs,
-            colors: [accent.withAlphaComponent(0.26).cgColor, UIColor.clear.cgColor] as CFArray,
-            locations: [0.0, 1.0]
-        ) {
-            ctx.drawRadialGradient(
-                grad,
-                startCenter: CGPoint(x: 90, y: size.height * 0.5),
-                startRadius: 4,
-                endCenter: CGPoint(x: 90, y: size.height * 0.5),
-                endRadius: 210,
+        // Apple-style obsidian surface with subtle vertical depth sheen
+        let bgColors = [
+            UIColor(red: 0.082, green: 0.082, blue: 0.102, alpha: 1.0).cgColor,
+            UIColor(red: 0.043, green: 0.043, blue: 0.055, alpha: 1.0).cgColor,
+        ] as CFArray
+        if let bgGrad = CGGradient(colorsSpace: cs, colors: bgColors, locations: [0.0, 1.0]) {
+            ctx.drawLinearGradient(
+                bgGrad,
+                start: .zero,
+                end: CGPoint(x: 0, y: size.height),
                 options: []
             )
         }
 
-        // Left status bar accent strip
-        let strip = UIBezierPath(roundedRect: CGRect(x: 18, y: 30, width: 6, height: size.height - 60), cornerRadius: 3)
-        accent.setFill()
-        strip.fill()
+        // Apple system semantic tint (restrained, zero loud neon bar)
+        let statusColor: UIColor = {
+            if move == "READY" { return UIColor(white: 0.72, alpha: 1.0) }
+            if evalText.hasPrefix("#") { return UIColor(red: 1.0, green: 0.84, blue: 0.04, alpha: 1.0) }   // Apple Gold
+            if evalText.hasPrefix("-#") { return UIColor(red: 1.0, green: 0.27, blue: 0.23, alpha: 1.0) } // Apple Red
+            let val = Double(evalText.replacingOccurrences(of: "+", with: "")) ?? 0
+            if val >= 0.8 { return UIColor(red: 0.19, green: 0.82, blue: 0.35, alpha: 1.0) }             // Apple Green
+            if val <= -0.8 { return UIColor(red: 1.0, green: 0.27, blue: 0.23, alpha: 1.0) }             // Apple Red
+            return UIColor(red: 0.90, green: 0.90, blue: 0.94, alpha: 1.0)                               // Apple Silver
+        }()
 
-        // Main bold move label
-        let moveAttrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: move.count > 6 ? 34 : 52, weight: .black),
-            .foregroundColor: UIColor.white,
-        ]
-        (move as NSString).draw(at: CGPoint(x: 42, y: uci.count >= 4 ? 26 : 44), withAttributes: moveAttrs)
-
-        // Subtle coordinates row underneath
-        if uci.count >= 4, uci != "----" {
-            let from = String(uci.prefix(2))
-            let to = String(uci.dropFirst(2).prefix(2))
-            let coordStr = "\(from) → \(to)"
-            let coordAttrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.monospacedSystemFont(ofSize: 24, weight: .bold),
-                .foregroundColor: UIColor.white.withAlphaComponent(0.68),
-            ]
-            (coordStr as NSString).draw(at: CGPoint(x: 44, y: 92), withAttributes: coordAttrs)
+        // Ultra-subtle top ambient bloom (barely-there Apple hardware glow)
+        if let bloom = CGGradient(
+            colorsSpace: cs,
+            colors: [statusColor.withAlphaComponent(0.11).cgColor, UIColor.clear.cgColor] as CFArray,
+            locations: [0.0, 1.0]
+        ) {
+            ctx.drawRadialGradient(
+                bloom,
+                startCenter: CGPoint(x: size.width * 0.5, y: 0),
+                startRadius: 0,
+                endCenter: CGPoint(x: size.width * 0.5, y: 0),
+                endRadius: 260,
+                options: []
+            )
         }
 
-        // Right-aligned eval pill
+        // Crisp 1px top specular highlight
+        if let specGrad = CGGradient(
+            colorsSpace: cs,
+            colors: [
+                UIColor.white.withAlphaComponent(0.0).cgColor,
+                UIColor.white.withAlphaComponent(0.18).cgColor,
+                UIColor.white.withAlphaComponent(0.0).cgColor,
+            ] as CFArray,
+            locations: [0.0, 0.5, 1.0]
+        ) {
+            ctx.saveGState()
+            ctx.clip(to: CGRect(x: 36, y: 0, width: size.width - 72, height: 1.5))
+            ctx.drawLinearGradient(
+                specGrad,
+                start: CGPoint(x: 36, y: 0),
+                end: CGPoint(x: size.width - 36, y: 0),
+                options: []
+            )
+            ctx.restoreGState()
+        }
+
+        let isIdle = (uci.count < 4 || uci == "----")
+        let sidePad: CGFloat = 34
+
+        // Top row: quiet status dot + micro label (left) & hairline eval pill (right)
+        let dotSize: CGFloat = 10
+        let dotRect = CGRect(x: sidePad, y: 31, width: dotSize, height: dotSize)
+        statusColor.setFill()
+        UIBezierPath(ovalIn: dotRect).fill()
+
+        let microText = isIdle ? "CHECKMATE" : (move.isEmpty ? "NEXT MOVE" : move.uppercased())
+        let microAttrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: 20, weight: .semibold),
+            .foregroundColor: UIColor.white.withAlphaComponent(0.50),
+            .kern: 1.8,
+        ]
+        let microStr = microText as NSString
+        microStr.draw(at: CGPoint(x: dotRect.maxX + 12, y: 24), withAttributes: microAttrs)
+
         if !evalText.isEmpty {
+            let evalFont = UIFont.monospacedDigitSystemFont(ofSize: 22, weight: .semibold)
             let evalAttrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.monospacedSystemFont(ofSize: 28, weight: .black),
-                .foregroundColor: accent,
+                .font: evalFont,
+                .foregroundColor: statusColor,
             ]
             let eSize = (evalText as NSString).size(withAttributes: evalAttrs)
-            let pillW = eSize.width + 32
-            let pillH: CGFloat = 54
-            let pillRect = CGRect(x: size.width - pillW - 22, y: (size.height - pillH) / 2, width: pillW, height: pillH)
+            let pillW = eSize.width + 26
+            let pillH: CGFloat = 38
+            let pillRect = CGRect(x: size.width - sidePad - pillW, y: 17, width: pillW, height: pillH)
             let pillPath = UIBezierPath(roundedRect: pillRect, cornerRadius: pillH / 2)
-            accent.withAlphaComponent(0.18).setFill()
+            UIColor.white.withAlphaComponent(0.06).setFill()
             pillPath.fill()
-            accent.withAlphaComponent(0.55).setStroke()
-            pillPath.lineWidth = 2.0
+            UIColor.white.withAlphaComponent(0.11).setStroke()
+            pillPath.lineWidth = 1.0
             pillPath.stroke()
-
             (evalText as NSString).draw(
                 at: CGPoint(x: pillRect.midX - eSize.width / 2, y: pillRect.midY - eSize.height / 2),
                 withAttributes: evalAttrs
+            )
+        }
+
+        // Hero centered move row (pure SF Pro Rounded / Display aesthetic)
+        if !isIdle {
+            let from = String(uci.prefix(2)).uppercased()
+            let to = String(uci.dropFirst(2).prefix(2)).uppercased()
+
+            let sqFont = UIFont.systemFont(ofSize: 78, weight: .bold)
+            let arrowFont = UIFont.systemFont(ofSize: 48, weight: .light)
+
+            let attributed = NSMutableAttributedString()
+            attributed.append(NSAttributedString(string: from, attributes: [
+                .font: sqFont,
+                .foregroundColor: UIColor.white.withAlphaComponent(0.72),
+                .kern: -1.5,
+            ]))
+            attributed.append(NSAttributedString(string: "  →  ", attributes: [
+                .font: arrowFont,
+                .foregroundColor: UIColor.white.withAlphaComponent(0.32),
+            ]))
+            attributed.append(NSAttributedString(string: to, attributes: [
+                .font: sqFont,
+                .foregroundColor: UIColor.white,
+                .kern: -1.5,
+            ]))
+
+            let totalSize = attributed.size()
+            let drawOrigin = CGPoint(
+                x: (size.width - totalSize.width) / 2,
+                y: 84 + (size.height - 84 - totalSize.height) / 2 - 6
+            )
+            attributed.draw(at: drawOrigin)
+        } else {
+            let titleAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 54, weight: .semibold),
+                .foregroundColor: UIColor.white.withAlphaComponent(0.88),
+                .kern: -1.0,
+            ]
+            let titleStr = move as NSString
+            let tSize = titleStr.size(withAttributes: titleAttrs)
+            titleStr.draw(
+                at: CGPoint(x: (size.width - tSize.width) / 2, y: 80 + (size.height - 80 - tSize.height) / 2 - 6),
+                withAttributes: titleAttrs
             )
         }
 

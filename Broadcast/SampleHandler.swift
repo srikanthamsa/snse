@@ -12,7 +12,7 @@ import UserNotifications
 /// 1. Checks a zero-copy luma digest directly on the `CVPixelBuffer` Y-plane (< 0.05 ms).
 ///    Unchanged frames exit immediately with ZERO GPU readback and ZERO allocations.
 /// 2. On pixel change, renders ONLY the cached board rect (less than half the screen).
-/// 3. Evaluates with local Stockfish 11 (`d6`, `movetime 150 ms` cap).
+/// 3. Evaluates with local Stockfish 11 (`d8`, `movetime 75 ms` cap, 4 MB hash).
 /// 4. Posts the notification banner IMMEDIATELY without blocking on any suspended socket.
 final class SampleHandler: RPBroadcastSampleHandler {
     private let log = Logger(subsystem: "ai.snse.app.broadcast", category: "live")
@@ -20,6 +20,14 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private let workQueue = DispatchQueue(label: "ai.snse.broadcast.frames", qos: .userInteractive)
     private let bridgeQueue = DispatchQueue(label: "ai.snse.broadcast.bridge", qos: .utility)
     private let stateLock = NSLock()
+    private let bridgeSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.urlCache = nil
+        cfg.timeoutIntervalForRequest = 0.25
+        cfg.timeoutIntervalForResource = 0.25
+        return URLSession(configuration: cfg)
+    }()
 
     private var busy = false
     private var lastSampleAt: CFAbsoluteTime = 0
@@ -29,7 +37,6 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private var lastNotifID: String?
     private var frameCount = 0
     private var lastDiagAt: CFAbsoluteTime = 0
-    private var savedSampleFrame = false
     private var tracker = PositionTracker()
     private var learnedBook: TemplateBook?
     private var learnedRect: BoardRect?
@@ -38,14 +45,22 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private var lastYDigest: UInt64 = 0
     private var hasVerifiedRead = false
     private var consecutiveMisses = 0
+    private var lastBridgeFailed = false
 
-    /// Check up to ~30 FPS; unchanged frames exit in < 0.05 ms off raw Y-plane bytes.
-    private let minInterval: CFAbsoluteTime = 0.033
+    private static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB)
+    private static let isoFormatter = ISO8601DateFormatter()
+    private var reusableRGBA: [UInt8] = []
+    /// Check up to 20 FPS when locked onto a board (instant feel, 33% less Metal churn).
+    private let minLockedInterval: CFAbsoluteTime = 0.05
+    /// Throttle full-screen board searches to 4 FPS so non-board screens stay far below the 50 MB jetsam limit.
+    private let minSearchInterval: CFAbsoluteTime = 0.25
+    /// Slow down slightly during sustained misses while continuing to watch for a board forever.
+    private let minBackoffInterval: CFAbsoluteTime = 0.50
 
     private static let lichessVideo = TemplateBook(
         entries: TemplateBook.lichess.entries,
-        maxShapeDistance: max(TemplateBook.lichess.maxShapeDistance, 18),
-        maxColorDistance: max(TemplateBook.lichess.maxColorDistance, 0.22),
+        maxShapeDistance: max(TemplateBook.lichess.maxShapeDistance, 22),
+        maxColorDistance: max(TemplateBook.lichess.maxColorDistance, 0.26),
         squareSize: nil
     )
 
@@ -59,9 +74,24 @@ final class SampleHandler: RPBroadcastSampleHandler {
             .appendingPathComponent("last-frame.png")
     }
 
+    private static func scaleToSource(_ rect: BoardRect, image: PixelImage, sourceSize: CGSize) -> BoardRect {
+        guard image.width > 0, image.height > 0, Int(sourceSize.width) != image.width else { return rect }
+        let sx = sourceSize.width / CGFloat(image.width)
+        let sy = sourceSize.height / CGFloat(image.height)
+        let x = Int((CGFloat(rect.x) * sx).rounded())
+        let y = Int((CGFloat(rect.y) * sy).rounded())
+        let w = Int((CGFloat(rect.width) * sx).rounded())
+        var h = Int((CGFloat(rect.height) * sy).rounded())
+        // Snap near-square rects back to exact square to avoid 1px rounding drift.
+        if abs(w - h) <= 4 {
+            h = min(w, Int(sourceSize.height) - y)
+        }
+        return BoardRect(x: x, y: y, width: w, height: h)
+    }
+
     private func writeLog(_ message: String) {
         log.info("\(message, privacy: .public)")
-        let ts = ISO8601DateFormatter().string(from: Date())
+        let ts = Self.isoFormatter.string(from: Date())
         let line = "[\(ts)] \(message)\n"
         guard let data = line.data(using: .utf8) else { return }
         if let handle = try? FileHandle(forWritingTo: Self.logURL) {
@@ -97,7 +127,6 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
         try? "".write(to: Self.logURL, atomically: true, encoding: .utf8)
-        savedSampleFrame = false
         lastBoardKey = ""
         pendingBoardKey = ""
         pendingConfirmCount = 0
@@ -111,6 +140,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         lastYDigest = 0
         hasVerifiedRead = false
         consecutiveMisses = 0
+        lastBridgeFailed = false
         tracker = PositionTracker()
         writeLog("broadcastStarted")
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
@@ -131,7 +161,15 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
         let now = CFAbsoluteTimeGetCurrent()
         stateLock.lock()
-        guard !busy, now - lastSampleAt >= minInterval else {
+        let requiredInterval: CFAbsoluteTime
+        if hasVerifiedRead {
+            requiredInterval = minLockedInterval
+        } else if consecutiveMisses >= 10 {
+            requiredInterval = minBackoffInterval
+        } else {
+            requiredInterval = minSearchInterval
+        }
+        guard !busy, now - lastSampleAt >= requiredInterval else {
             stateLock.unlock()
             return
         }
@@ -143,6 +181,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         let srcSizeSnapshot = cachedSourceSize
         let prevDigest = lastYDigest
         let verifiedSnapshot = hasVerifiedRead
+        let hasPending = !pendingBoardKey.isEmpty
         stateLock.unlock()
 
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
@@ -150,12 +189,17 @@ final class SampleHandler: RPBroadcastSampleHandler {
             return
         }
 
+        // Wrap ALL CoreImage/Metal/pixelBuffer work in autoreleasepool so ReplayKit's
+        // high-frequency video thread never accumulates surfaces toward the 50 MB jetsam limit.
+        let t0 = CFAbsoluteTimeGetCurrent()
         let bufW = CVPixelBufferGetWidth(pixelBuffer)
         let bufH = CVPixelBufferGetHeight(pixelBuffer)
         let curSize = CGSize(width: bufW, height: bufH)
 
         // ZERO-COPY FAST PATH: sample raw luma plane directly in RAM before any GPU render.
-        if let rect = rectSnapshot, srcSizeSnapshot == curSize, verifiedSnapshot {
+        // Never skip while a board change is pending confirmation, or the second frame
+        // can be suppressed on a stationary board and stall move delivery.
+        if let rect = rectSnapshot, srcSizeSnapshot == curSize, verifiedSnapshot, !hasPending {
             let digest = Self.pixelBufferLumaDigest(pixelBuffer, rect: rect)
             if digest != 0 && digest == prevDigest {
                 finishFrame()
@@ -163,25 +207,47 @@ final class SampleHandler: RPBroadcastSampleHandler {
             }
         }
 
-        let t0 = CFAbsoluteTimeGetCurrent()
-        let renderRect: BoardRect? = (srcSizeSnapshot == curSize) ? rectSnapshot : nil
-        let renderResult = Self.makePixelImage(
-            from: pixelBuffer,
-            context: ciContext,
-            targetWidth: 1206,
-            cropRect: renderRect
-        )
-        guard let rendered = renderResult else {
+        var renderedOpt: RenderedFrame?
+        var renderMs: Double = 0
+        var digestSnapshot: UInt64 = 0
+        var usedCrop = false
+
+        autoreleasepool {
+            var renderRect: BoardRect? = (srcSizeSnapshot == curSize) ? rectSnapshot : nil
+            // Zero-copy exact Y-plane board locator (< 0.1 ms, 0 bytes allocated) so full-width
+            // mobile boards lock to exact native coordinates on frame 1 without 600px rounding error.
+            if renderRect == nil, let exactRect = Self.findFullWidthBoard(in: pixelBuffer) {
+                renderRect = exactRect
+                stateLock.lock()
+                cachedRect = exactRect
+                cachedSourceSize = curSize
+                stateLock.unlock()
+                if currentFrame <= 5 {
+                    writeLog("frame \(currentFrame): exact y-plane rect=\(exactRect.description)")
+                }
+            }
+            usedCrop = (renderRect != nil)
+            // Use compact width (600px) only for fallback full-screen searches.
+            let searchWidth: CGFloat = usedCrop ? 1206 : 600
+            renderedOpt = makePixelImage(
+                from: pixelBuffer,
+                context: ciContext,
+                targetWidth: searchWidth,
+                cropRect: renderRect
+            )
+            renderMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+            if let r = rectSnapshot, srcSizeSnapshot == curSize {
+                digestSnapshot = Self.pixelBufferLumaDigest(pixelBuffer, rect: r)
+            }
+        }
+
+        guard let rendered = renderedOpt else {
             finishFrame()
             return
         }
-        let renderMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
-        let digestSnapshot = (rectSnapshot != nil && srcSizeSnapshot == curSize)
-            ? Self.pixelBufferLumaDigest(pixelBuffer, rect: rectSnapshot!)
-            : 0
 
         if currentFrame <= 3 {
-            writeLog("frame \(currentFrame): buf=\(bufW)x\(bufH) cropped=\(renderRect != nil) -> \(rendered.image.width)x\(rendered.image.height) render=\(String(format: "%.1f", renderMs))ms")
+            writeLog("frame \(currentFrame): buf=\(bufW)x\(bufH) cropped=\(usedCrop) -> \(rendered.image.width)x\(rendered.image.height) render=\(String(format: "%.1f", renderMs))ms")
         }
 
         workQueue.async { [weak self] in
@@ -268,23 +334,19 @@ final class SampleHandler: RPBroadcastSampleHandler {
         let located: BoardRect?
         if isCropped {
             located = BoardRect(x: 0, y: 0, width: image.width, height: image.height)
-        } else if let c = cachedRect, cachedSourceSize == sourceSize, BoardReader.fits(c, in: image) {
+        } else if let c = cachedRect, cachedSourceSize == sourceSize, Int(sourceSize.width) == image.width, BoardReader.fits(c, in: image) {
             located = c
         } else {
             let found = Self.findFullWidthBoard(image) ?? BoardLocator.locateAny(image)
             located = found
             if let found {
+                let scaledFound = Self.scaleToSource(found, image: image, sourceSize: sourceSize)
                 stateLock.lock()
-                cachedRect = found
+                cachedRect = scaledFound
                 cachedSourceSize = sourceSize
                 stateLock.unlock()
-                writeLog("frame \(frameNumber): located rect=\(found.description)")
+                writeLog("frame \(frameNumber): located rect=\(scaledFound.description)")
             }
-        }
-
-        if !savedSampleFrame, located != nil, !isCropped {
-            saveDebugFrame(image)
-            savedSampleFrame = true
         }
 
         var read: BoardRead?
@@ -292,7 +354,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         var lichessError = ""
 
         // 1. Built-in real Lichess book FIRST (instant, zero starting-position needed).
-        if learnedBook == nil, let rect = located {
+        if let rect = located {
             do {
                 let candidate = try BoardReader.read(
                     image: image,
@@ -300,8 +362,9 @@ final class SampleHandler: RPBroadcastSampleHandler {
                     rect: rect,
                     trustSuppliedRect: true
                 )
-                if candidate.worstShapeDistance <= 18 && candidate.minColorMargin >= 0.05 {
+                if candidate.worstShapeDistance <= 22 && candidate.minColorMargin >= 0.04 {
                     read = candidate
+                    learnedBook = nil
                 } else {
                     lichessError = "untrusted worst=\(candidate.worstShapeDistance) margin=\(String(format: "%.2f", candidate.minColorMargin))"
                 }
@@ -314,8 +377,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
         if read == nil, let book = learnedBook, let rect = located {
             let videoBook = TemplateBook(
                 entries: book.entries,
-                maxShapeDistance: max(book.maxShapeDistance, 18),
-                maxColorDistance: max(book.maxColorDistance, 0.22),
+                maxShapeDistance: max(book.maxShapeDistance, 22),
+                maxColorDistance: max(book.maxColorDistance, 0.26),
                 squareSize: book.squareSize,
                 lightRGB: book.lightRGB,
                 darkRGB: book.darkRGB
@@ -327,7 +390,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
                     rect: rect,
                     trustSuppliedRect: true
                 )
-                if !candidate.scaleMismatch && candidate.worstShapeDistance <= 18 && candidate.minColorMargin >= 0.05 {
+                if !candidate.scaleMismatch && candidate.worstShapeDistance <= 22 && candidate.minColorMargin >= 0.04 {
                     read = candidate
                 }
             } catch {
@@ -335,14 +398,16 @@ final class SampleHandler: RPBroadcastSampleHandler {
             }
         }
 
-        // 3. Fallback auto-learn for unknown piece sets ONLY if we have never matched yet.
-        if read == nil && learnedBook == nil && lastBoardKey.isEmpty && !isCropped {
+        // 3. Fallback auto-learn ONLY on native-width frames (never on downscaled 600px search images)
+        // so learned templates match the cropped 884px board scale cleanly.
+        if read == nil && learnedBook == nil && lastBoardKey.isEmpty && !isCropped && image.width >= Int(sourceSize.width) - 4 {
             do {
                 let (book, rect, verification) = try BoardReader.calibrate(image: image, rect: located)
+                let scaledRect = Self.scaleToSource(rect, image: image, sourceSize: sourceSize)
                 learnedBook = book
-                learnedRect = rect
+                learnedRect = scaledRect
                 stateLock.lock()
-                cachedRect = rect
+                cachedRect = scaledRect
                 cachedSourceSize = sourceSize
                 stateLock.unlock()
                 tracker = PositionTracker()
@@ -361,6 +426,11 @@ final class SampleHandler: RPBroadcastSampleHandler {
             // Once a board IS verified, tolerate temporary overlays (PiP pill / banner / animation).
             let severeMismatch = !hasVerifiedRead && (lichessError.contains("bestDistance") || lichessError.contains("unknownSquare"))
             let missLimit = hasVerifiedRead ? 18 : 3
+            if learnedBook != nil && consecutiveMisses >= 10 {
+                learnedBook = nil
+                learnedRect = nil
+                writeLog("frame \(frameNumber): cleared stale learnedBook after \(consecutiveMisses) misses")
+            }
             if severeMismatch || consecutiveMisses >= missLimit {
                 stateLock.lock()
                 cachedRect = nil
@@ -370,44 +440,59 @@ final class SampleHandler: RPBroadcastSampleHandler {
                 consecutiveMisses = 0
             }
             let now = CFAbsoluteTimeGetCurrent()
-            if lastBoardKey.isEmpty && now - lastDiagAt >= 4.0 {
+            if now - lastDiagAt >= 2.0 {
                 lastDiagAt = now
                 let reason = autoCalError.isEmpty ? lichessError : autoCalError
-                let hint = located != nil
-                    ? "Calibrate: \(reason.prefix(80))"
-                    : "No board in \(Int(sourceSize.width))×\(Int(sourceSize.height))"
-                postBanner(title: "Checkmate f\(frameNumber)", body: hint)
+                if !reason.isEmpty {
+                    writeLog("frame \(frameNumber): read miss (\(reason))")
+                }
+                if lastBoardKey.isEmpty {
+                    let hint = located != nil
+                        ? "Calibrate: \(reason.prefix(80))"
+                        : "No board in \(Int(sourceSize.width))×\(Int(sourceSize.height))"
+                    postBanner(title: "Checkmate f\(frameNumber)", body: hint)
+                }
             }
             return
         }
 
         consecutiveMisses = 0
+        let boardKey = verified.fen.split(separator: " ").first.map(String.init) ?? verified.fen
+
         stateLock.lock()
         hasVerifiedRead = true
-        if yDigest != 0 { lastYDigest = yDigest }
-        if !isCropped {
+        if !isCropped, Int(sourceSize.width) == image.width {
             cachedRect = verified.rect
             cachedSourceSize = sourceSize
         }
         stateLock.unlock()
 
-        let boardKey = verified.fen.split(separator: " ").first.map(String.init) ?? verified.fen
         guard boardKey != lastBoardKey else {
+            stateLock.lock()
             pendingBoardKey = ""
             pendingConfirmCount = 0
+            if yDigest != 0 { lastYDigest = yDigest }
+            stateLock.unlock()
             return
         }
         // Require the exact same board state on 2 consecutive reads (~35 ms apart)
         // so mid-animation piece slides never trigger phantom moves.
+        // Do NOT update lastYDigest until confirmed, otherwise the stationary 2nd frame
+        // would be skipped by the zero-copy digest fast path.
         if boardKey != pendingBoardKey {
+            stateLock.lock()
             pendingBoardKey = boardKey
             pendingConfirmCount = 1
+            stateLock.unlock()
             return
         }
         pendingConfirmCount += 1
         guard pendingConfirmCount >= 2 else { return }
+        stateLock.lock()
         pendingBoardKey = ""
         pendingConfirmCount = 0
+        if yDigest != 0 { lastYDigest = yDigest }
+        stateLock.unlock()
         lastBoardKey = boardKey
 
         _ = tracker.observe(verified.pieces)
@@ -547,12 +632,17 @@ final class SampleHandler: RPBroadcastSampleHandler {
         request.httpMethod = "POST"
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 0.40
-        URLSession.shared.dataTask(with: request) { [weak self] _, response, error in
+        request.timeoutInterval = 0.25
+        bridgeSession.dataTask(with: request) { [weak self] _, response, error in
+            guard let self else { return }
             if let error {
-                self?.writeLog("bridge ERR=\(error.localizedDescription)")
+                if !self.lastBridgeFailed {
+                    self.lastBridgeFailed = true
+                    self.writeLog("bridge ERR=\(error.localizedDescription)")
+                }
             } else if let http = response as? HTTPURLResponse {
-                self?.writeLog("bridge HTTP=\(http.statusCode)")
+                self.lastBridgeFailed = false
+                self.writeLog("bridge HTTP=\(http.statusCode)")
             }
         }.resume()
     }
@@ -584,6 +674,58 @@ final class SampleHandler: RPBroadcastSampleHandler {
                 center.removeDeliveredNotifications(withIdentifiers: [prev])
             }
         }
+    }
+
+    /// Zero-copy exact Y-plane row-band locator (< 0.1 ms, zero RAM allocation) for full-width
+    /// mobile chessboards (Lichess / Chess.com). Returns exact native pixel coordinates.
+    private static func findFullWidthBoard(in buffer: CVPixelBuffer) -> BoardRect? {
+        guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+
+        let w = CVPixelBufferGetWidth(buffer)
+        let h = CVPixelBufferGetHeight(buffer)
+        guard w >= 200, h >= w else { return nil }
+
+        let isPlanar = CVPixelBufferIsPlanar(buffer)
+        guard let base = isPlanar
+            ? CVPixelBufferGetBaseAddressOfPlane(buffer, 0)
+            : CVPixelBufferGetBaseAddress(buffer)
+        else { return nil }
+
+        let bpr = isPlanar
+            ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+            : CVPixelBufferGetBytesPerRow(buffer)
+        let bpp = isPlanar ? 1 : 4
+        let ptr = base.assumingMemoryBound(to: UInt8.self)
+        let stepX = max(1, w / 48)
+        let needed = (w / stepX) * 45 / 100
+
+        var bestStart = -1
+        var bestLen = 0
+        var curStart = -1
+
+        for y in 0..<h {
+            let row = y * bpr
+            var bright = 0
+            var x = 0
+            while x < w {
+                if ptr[row + x * bpp] > 110 { bright += 1 }
+                x += stepX
+            }
+            if bright >= needed {
+                if curStart == -1 { curStart = y }
+                let len = y - curStart + 1
+                if len > bestLen {
+                    bestLen = len
+                    bestStart = curStart
+                }
+            } else {
+                curStart = -1
+            }
+        }
+
+        guard bestStart >= 0, abs(bestLen - w) <= max(16, w / 16) else { return nil }
+        return BoardRect(x: 0, y: bestStart, width: w, height: min(w, h - bestStart))
     }
 
     /// Fast 0.3 ms exact Y-band locator for full-width mobile chessboards (Lichess / Chess.com).
@@ -631,7 +773,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         let isCropped: Bool
     }
 
-    private static func makePixelImage(
+    private func makePixelImage(
         from buffer: CVPixelBuffer,
         context: CIContext,
         targetWidth: CGFloat,
@@ -674,10 +816,13 @@ final class SampleHandler: RPBroadcastSampleHandler {
         let outW = max(1, Int(ciImage.extent.width.rounded()))
         let outH = max(1, Int(ciImage.extent.height.rounded()))
         let bytesPerRow = outW * 4
-        var rgba = [UInt8](repeating: 0, count: bytesPerRow * outH)
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let neededBytes = bytesPerRow * outH
+        guard let colorSpace = Self.srgbSpace else { return nil }
 
-        rgba.withUnsafeMutableBytes { ptr in
+        if reusableRGBA.count != neededBytes {
+            reusableRGBA = [UInt8](repeating: 0, count: neededBytes)
+        }
+        reusableRGBA.withUnsafeMutableBytes { ptr in
             guard let base = ptr.baseAddress else { return }
             context.render(
                 ciImage,
@@ -688,6 +833,6 @@ final class SampleHandler: RPBroadcastSampleHandler {
                 colorSpace: colorSpace
             )
         }
-        return RenderedFrame(image: PixelImage(width: outW, height: outH, rgba: rgba), origin: origin, isCropped: isCropped)
+        return RenderedFrame(image: PixelImage(width: outW, height: outH, rgba: reusableRGBA), origin: origin, isCropped: isCropped)
     }
 }

@@ -2,6 +2,8 @@ import SwiftUI
 
 @main
 struct SNSEApp: App {
+    @Environment(\.scenePhase) private var scenePhase
+
     init() {
         // The engine lives in this process, so it is registered before any view asks for a
         // move. Booting Stockfish is lazy: the first analysis starts it.
@@ -32,6 +34,11 @@ struct SNSEApp: App {
                 NavigationStack { DesignStudioView() }
             } else {
                 ContentView()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                LiveBridgeServer.shared.ensureRunning()
             }
         }
     }

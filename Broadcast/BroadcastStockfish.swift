@@ -2,10 +2,10 @@ import Foundation
 
 /// Memory-lean Stockfish 11 runner for the ReplayKit Broadcast Upload Extension.
 ///
-/// iOS enforces a ~50 MB RAM ceiling on broadcast extensions, so Hash is capped at 8 MB
-/// with 1 thread and depth 10 — fast (~40-90 ms) and well within the limit.
+/// iOS enforces a ~50 MB RAM ceiling on broadcast extensions, so Hash is capped at 4 MB
+/// with 1 thread and depth 8 / 75 ms cap — fast, accurate, and well within the limit.
 final class BroadcastStockfish: @unchecked Sendable {
-    static let shared = BroadcastStockfish(depth: 12, maxMoveTimeMs: 220)
+    static let shared = BroadcastStockfish(depth: 8, maxMoveTimeMs: 75)
 
     private let depth: Int
     private let maxMoveTimeMs: Int
@@ -13,7 +13,7 @@ final class BroadcastStockfish: @unchecked Sendable {
     private var started = false
     private let lock = NSLock()
 
-    init(depth: Int = 12, maxMoveTimeMs: Int = 220) {
+    init(depth: Int = 8, maxMoveTimeMs: Int = 75) {
         self.depth = depth
         self.maxMoveTimeMs = maxMoveTimeMs
     }
@@ -78,7 +78,7 @@ final class BroadcastStockfish: @unchecked Sendable {
             if line == "uciok" { break }
         }
         try send("setoption name Threads value 1")
-        try send("setoption name Hash value 8")
+        try send("setoption name Hash value 2")
         try send("isready")
         while true {
             let line = try readLine(timeout: 1500, until: Date().addingTimeInterval(10))

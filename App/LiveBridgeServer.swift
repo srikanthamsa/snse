@@ -10,6 +10,7 @@ final class LiveBridgeServer: @unchecked Sendable {
     static let port: UInt16 = 47831
 
     private var listener: NWListener?
+    private var isReady = false
     private let queue = DispatchQueue(label: "ai.snse.bridge.server", qos: .userInitiated)
 
     struct Payload: Codable {
@@ -23,20 +24,59 @@ final class LiveBridgeServer: @unchecked Sendable {
     }
 
     func start() {
-        guard listener == nil else { return }
+        ensureRunning()
+    }
+
+    /// Starts the loopback listener if it is missing, failed, or cancelled (e.g. after iOS background suspension).
+    func ensureRunning() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            if let existing = self.listener {
+                if self.isReady { return }
+                switch existing.state {
+                case .setup, .waiting, .ready:
+                    return
+                case .failed, .cancelled:
+                    existing.cancel()
+                    self.listener = nil
+                    self.isReady = false
+                @unknown default:
+                    break
+                }
+            }
+            self.startLocked()
+        }
+    }
+
+    private func startLocked() {
         guard let nwPort = NWEndpoint.Port(rawValue: Self.port) else { return }
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: nwPort)
 
         do {
             let listener = try NWListener(using: params)
+            listener.stateUpdateHandler = { [weak self, weak listener] state in
+                guard let self else { return }
+                switch state {
+                case .ready:
+                    self.isReady = true
+                case .failed, .cancelled:
+                    self.isReady = false
+                    if self.listener === listener {
+                        self.listener = nil
+                    }
+                default:
+                    break
+                }
+            }
             listener.newConnectionHandler = { [weak self] conn in
                 self?.handle(conn)
             }
             listener.start(queue: queue)
             self.listener = listener
         } catch {
-            // Port busy or unavailable; ignore cleanly.
+            self.isReady = false
+            self.listener = nil
         }
     }
 
